@@ -1,0 +1,499 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { jsPDF } from 'jspdf';
+import {
+  Banknote,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  Landmark,
+  Plus,
+  QrCode,
+  RotateCcw,
+  Wallet,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import type { AuthUser } from '../types/clinic';
+
+type PaymentMethod = 'upi' | 'cash' | 'card' | 'net_banking';
+
+interface InvoiceRecord {
+  id: string;
+  invoiceNumber: string;
+  patientName: string;
+  patientPhone: string;
+  gstin: string;
+  items: Array<{ description: string; qty: number; unitPrice: number }>;
+  subtotal: number;
+  discountAmount: number;
+  gstRate: number;
+  gstAmount: number;
+  totalAmount: number;
+  paidAmount: number;
+  refundedAmount: number;
+  paymentMethod: PaymentMethod | null;
+  status: 'pending' | 'paid' | 'partial' | 'refunded';
+  issuedAt: string;
+}
+
+interface PaymentTx {
+  id: string;
+  invoiceNumber: string;
+  patientName: string;
+  txType: 'payment' | 'refund';
+  method: PaymentMethod;
+  amount: number;
+  referenceNo: string;
+  note: string;
+  createdAt: string;
+}
+
+interface RevenueSummary {
+  dailyCollection: number;
+  monthlyCollection: number;
+  outstandingAmount: number;
+  totalRefunds: number;
+  byMethod: Record<PaymentMethod, number>;
+}
+
+interface BillingViewProps {
+  user: AuthUser;
+  token: string;
+}
+
+export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [transactions, setTransactions] = useState<PaymentTx[]>([]);
+  const [summary, setSummary] = useState<RevenueSummary | null>(null);
+  const [tab, setTab] = useState<'invoices' | 'outstanding' | 'history' | 'create'>('invoices');
+
+  // Create invoice state
+  const [patientName, setPatientName] = useState('Ananya Sharma');
+  const [patientPhone, setPatientPhone] = useState('+91 7002916522');
+  const [gstin, setGstin] = useState('29AABCA1234F1Z5');
+  const [serviceDesc, setServiceDesc] = useState('Specialist OPD Consultation');
+  const [unitPrice, setUnitPrice] = useState(800);
+  const [discountAmount, setDiscountAmount] = useState(0);
+  const [gstRate, setGstRate] = useState(5);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
+  const [markPaid, setMarkPaid] = useState(true);
+
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const canManage = user.permissions.includes('billing:manage');
+
+  const loadAll = useCallback(async () => {
+    try {
+      const res = await apiFetch<{
+        invoices: InvoiceRecord[];
+        transactions: PaymentTx[];
+        summary: RevenueSummary;
+      }>('/billing', { token });
+      setInvoices(res.invoices);
+      setTransactions(res.transactions);
+      setSummary(res.summary);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load billing data.');
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleCreateInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>('/billing/invoices', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          patientName,
+          patientPhone,
+          gstin,
+          items: [{ description: serviceDesc, qty: 1, unitPrice: Number(unitPrice) }],
+          discountAmount: Number(discountAmount),
+          gstRate: Number(gstRate),
+          paymentMethod,
+          markPaid,
+        }),
+      });
+      setFeedback(res.message);
+      setTab('invoices');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create invoice.');
+    }
+  };
+
+  const handleSettle = async (inv: InvoiceRecord, method: PaymentMethod) => {
+    const due = Math.max(0, inv.totalAmount - inv.paidAmount);
+    const res = await apiFetch<{ message: string }>(`/billing/invoices/${inv.id}/pay`, {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ method, amount: due }),
+    });
+    setFeedback(res.message);
+    await loadAll();
+  };
+
+  const handleRefund = async (inv: InvoiceRecord) => {
+    const refundable = Math.max(0, inv.paidAmount - inv.refundedAmount);
+    if (refundable <= 0) return;
+    const res = await apiFetch<{ message: string }>(`/billing/invoices/${inv.id}/refund`, {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ amount: refundable, reason: 'Patient refund processed' }),
+    });
+    setFeedback(res.message);
+    await loadAll();
+  };
+
+  const downloadInvoicePdf = (inv: InvoiceRecord) => {
+    const doc = new jsPDF();
+    doc.setFontSize(18);
+    doc.text('Aurelia Health — GST Tax Invoice', 14, 18);
+    doc.setFontSize(10);
+    doc.text(`Invoice #: ${inv.invoiceNumber}`, 14, 28);
+    doc.text(`Date: ${new Date(inv.issuedAt).toLocaleDateString()}`, 150, 28);
+    doc.text(`Patient: ${inv.patientName} (${inv.patientPhone})`, 14, 35);
+    if (inv.gstin) doc.text(`Clinic GSTIN: ${inv.gstin}`, 14, 41);
+    doc.line(14, 46, 196, 46);
+
+    let y = 55;
+    inv.items.forEach((it, idx) => {
+      doc.text(`${idx + 1}. ${it.description} (x${it.qty})`, 14, y);
+      doc.text(`INR ${(it.qty * it.unitPrice).toFixed(2)}`, 160, y);
+      y += 7;
+    });
+    doc.line(14, y, 196, y);
+    y += 8;
+    doc.text(`Subtotal: INR ${inv.subtotal.toFixed(2)}`, 130, y);
+    y += 6;
+    doc.text(`Discount: -INR ${inv.discountAmount.toFixed(2)}`, 130, y);
+    y += 6;
+    doc.text(`GST (${inv.gstRate}%): INR ${inv.gstAmount.toFixed(2)}`, 130, y);
+    y += 7;
+    doc.setFontSize(12);
+    doc.text(`Total: INR ${inv.totalAmount.toFixed(2)}`, 130, y);
+    doc.setFontSize(10);
+    doc.text(`Status: ${inv.status.toUpperCase()}`, 14, y);
+    doc.save(`${inv.invoiceNumber}.pdf`);
+  };
+
+  const outstandingInvoices = invoices.filter(
+    (i) => i.status === 'pending' || i.status === 'partial'
+  );
+
+  return (
+    <div className="space-y-6 animate-fade-up">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium mb-1">
+            <Wallet className="h-3.5 w-3.5" /> Phase 12 · GST Billing &amp; Revenue
+          </span>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Billing, GST Invoices &amp; Revenue Dashboard
+          </h1>
+        </div>
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => setTab('create')}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer"
+          >
+            <Plus className="h-4 w-4" /> Create GST Invoice
+          </button>
+        )}
+      </div>
+
+      {/* Revenue Dashboard KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+          <div className="text-xs text-slate-500">Daily Collection</div>
+          <div className="text-2xl font-semibold text-slate-900 mt-1">
+            ₹{(summary?.dailyCollection ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-emerald-700 mt-1">Today&apos;s settled receipts</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+          <div className="text-xs text-slate-500">Monthly Collection</div>
+          <div className="text-2xl font-semibold text-slate-900 mt-1">
+            ₹{(summary?.monthlyCollection ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-1">Current month gross</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+          <div className="text-xs text-slate-500">Outstanding Payments</div>
+          <div className="text-2xl font-semibold text-amber-700 mt-1">
+            ₹{(summary?.outstandingAmount ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-1">
+            {outstandingInvoices.length} pending invoice(s)
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+          <div className="text-xs text-slate-500">Refunds Issued</div>
+          <div className="text-2xl font-semibold text-rose-700 mt-1">
+            ₹{(summary?.totalRefunds ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-1">UPI · Cash · Card · NetBanking</div>
+        </div>
+      </div>
+
+      {/* Payment Mode Breakdown */}
+      {summary && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[
+            { label: 'UPI', amount: summary.byMethod.upi, icon: QrCode },
+            { label: 'Cash', amount: summary.byMethod.cash, icon: Banknote },
+            { label: 'Card', amount: summary.byMethod.card, icon: CreditCard },
+            { label: 'Net Banking', amount: summary.byMethod.net_banking, icon: Landmark },
+          ].map((m) => {
+            const Icon = m.icon;
+            return (
+              <div
+                key={m.label}
+                className="bg-white rounded-xl border border-slate-200/70 px-4 py-3 flex items-center justify-between text-xs"
+              >
+                <span className="flex items-center gap-2 font-medium text-slate-700">
+                  <Icon className="h-4 w-4 text-emerald-600" /> {m.label}
+                </span>
+                <span className="font-mono-code font-semibold text-slate-900">
+                  ₹{m.amount.toLocaleString()}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {feedback && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs text-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{feedback}</span>
+        </div>
+      )}
+      {error && (
+        <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-1.5 border-b border-slate-200/80 pb-2">
+        {[
+          { id: 'invoices', label: `All Invoices (${invoices.length})` },
+          { id: 'outstanding', label: `Outstanding (${outstandingInvoices.length})` },
+          { id: 'history', label: `Payment History (${transactions.length})` },
+          ...(canManage ? [{ id: 'create', label: '+ New GST Invoice' }] : []),
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id as 'invoices' | 'outstanding' | 'history' | 'create')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              tab === t.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* INVOICES & OUTSTANDING LIST */}
+      {(tab === 'invoices' || tab === 'outstanding') && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 shadow-2xs">
+          {(tab === 'outstanding' ? outstandingInvoices : invoices).map((inv) => (
+            <div
+              key={inv.id}
+              className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            >
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono-code text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                    {inv.invoiceNumber}
+                  </span>
+                  <span className="text-sm font-semibold text-slate-900">{inv.patientName}</span>
+                  <span
+                    className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${
+                      inv.status === 'paid'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : inv.status === 'refunded'
+                        ? 'bg-rose-50 text-rose-700'
+                        : 'bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {inv.status}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-600">
+                  Total: <strong>₹{inv.totalAmount}</strong> (Subtotal ₹{inv.subtotal} · Discount ₹
+                  {inv.discountAmount} · GST {inv.gstRate}% ₹{inv.gstAmount})
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadInvoicePdf(inv)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" /> GST PDF
+                </button>
+                {canManage && inv.status !== 'paid' && inv.status !== 'refunded' && (
+                  <>
+                    {(['upi', 'cash', 'card', 'net_banking'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => handleSettle(inv, m)}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-medium uppercase cursor-pointer"
+                      >
+                        Pay {m.replace('_', ' ')}
+                      </button>
+                    ))}
+                  </>
+                )}
+                {canManage && inv.status === 'paid' && inv.refundedAmount === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleRefund(inv)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Refund
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* PAYMENT HISTORY */}
+      {tab === 'history' && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 shadow-2xs">
+          {transactions.map((tx) => (
+            <div key={tx.id} className="p-4 flex items-center justify-between gap-3 text-xs">
+              <div>
+                <div className="font-semibold text-slate-900">
+                  {tx.invoiceNumber} · {tx.patientName} ({tx.txType.toUpperCase()})
+                </div>
+                <div className="text-slate-500">
+                  Method: {tx.method.toUpperCase()} · Ref: {tx.referenceNo} · {tx.note}
+                </div>
+              </div>
+              <span
+                className={`font-mono-code font-semibold ${
+                  tx.txType === 'refund' ? 'text-rose-600' : 'text-emerald-700'
+                }`}
+              >
+                {tx.txType === 'refund' ? '-' : '+'}₹{tx.amount}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* CREATE GST INVOICE */}
+      {tab === 'create' && canManage && (
+        <form
+          onSubmit={handleCreateInvoice}
+          className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4 max-w-2xl shadow-2xs"
+        >
+          <h2 className="text-base font-semibold text-slate-900">New GST-Ready Invoice</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <input
+              type="text"
+              required
+              value={patientName}
+              onChange={(e) => setPatientName(e.target.value)}
+              placeholder="Patient Name"
+              className="rounded-xl border border-slate-200 px-3 py-2"
+            />
+            <input
+              type="tel"
+              required
+              value={patientPhone}
+              onChange={(e) => setPatientPhone(e.target.value)}
+              placeholder="Phone"
+              className="rounded-xl border border-slate-200 px-3 py-2"
+            />
+            <input
+              type="text"
+              value={gstin}
+              onChange={(e) => setGstin(e.target.value)}
+              placeholder="Clinic GSTIN"
+              className="rounded-xl border border-slate-200 px-3 py-2 font-mono-code"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <input
+              type="text"
+              required
+              value={serviceDesc}
+              onChange={(e) => setServiceDesc(e.target.value)}
+              placeholder="Service Description"
+              className="sm:col-span-2 rounded-xl border border-slate-200 px-3 py-2"
+            />
+            <input
+              type="number"
+              min={0}
+              required
+              value={unitPrice}
+              onChange={(e) => setUnitPrice(Number(e.target.value))}
+              placeholder="Amount"
+              className="rounded-xl border border-slate-200 px-3 py-2"
+            />
+            <input
+              type="number"
+              min={0}
+              value={discountAmount}
+              onChange={(e) => setDiscountAmount(Number(e.target.value))}
+              placeholder="Discount"
+              className="rounded-xl border border-slate-200 px-3 py-2"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-center">
+            <select
+              value={gstRate}
+              onChange={(e) => setGstRate(Number(e.target.value))}
+              className="rounded-xl border border-slate-200 px-3 py-2"
+            >
+              <option value={0}>GST 0% (Exempt)</option>
+              <option value={5}>GST 5%</option>
+              <option value={12}>GST 12%</option>
+              <option value={18}>GST 18%</option>
+            </select>
+            <select
+              value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+              className="rounded-xl border border-slate-200 px-3 py-2"
+            >
+              <option value="upi">UPI</option>
+              <option value="cash">Cash</option>
+              <option value="card">Card</option>
+              <option value="net_banking">Net Banking</option>
+            </select>
+            <label className="inline-flex items-center gap-2 text-slate-700">
+              <input
+                type="checkbox"
+                checked={markPaid}
+                onChange={(e) => setMarkPaid(e.target.checked)}
+              />
+              <span>Mark as Paid Now</span>
+            </label>
+          </div>
+          <button
+            type="submit"
+            className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer"
+          >
+            Issue GST Invoice
+          </button>
+        </form>
+      )}
+    </div>
+  );
+};

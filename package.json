@@ -1,0 +1,14 @@
+{
+  "name": "cura-crm-saas",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Premium Multi-Specialty Doctor & Clinic CRM SaaS Platform",
+  "scripts": {
+    "dev": "concurrently -n \"API,WEB\" -c \"cyan,emerald\" \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
