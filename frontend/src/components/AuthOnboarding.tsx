@@ -48,11 +48,11 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
   onBackToWebsite,
 }) => {
   const [mode, setMode] = useState<AuthMode>('password');
-  const [email, setEmail] = useState('doctor@curaos.health');
-  const [password, setPassword] = useState('Password@123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
-  const [specialty, setSpecialty] = useState<SpecialtyId>('general_physician');
+  const [specialty, setSpecialty] = useState<SpecialtyId>('dentist');
 
   // OTP & Reset state
   const [otpPurpose, setOtpPurpose] = useState<'login_otp' | 'two_factor'>('login_otp');
@@ -79,7 +79,17 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
     try {
       const res = await apiFetch<{ clinics: Clinic[] }>('/clinics', { token });
       if (res.clinics?.[0]) {
-        clinic = { ...res.clinics[0], specialty, role: user.role };
+        const existing = res.clinics[0];
+        if (!existing.specialtyLocked && existing.specialty !== specialty) {
+          const setupRes = await apiFetch<{ clinic: Clinic }>('/clinics/setup-specialty', {
+            method: 'POST',
+            token,
+            body: JSON.stringify({ specialty }),
+          }).catch(() => null);
+          clinic = { ...(setupRes?.clinic ?? existing), role: user.role };
+        } else {
+          clinic = { ...existing, role: user.role };
+        }
       }
     } catch {
       // Keep default clinic fallback
@@ -233,7 +243,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#F4F6F9] text-slate-900 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         {/* Left Brand & Security Column */}
         <div className="lg:col-span-5 space-y-6 animate-fade-up">
@@ -248,11 +258,11 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
             </button>
           )}
           <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white border border-slate-200/80 shadow-xs">
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 text-white">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-white">
               <Activity className="h-3.5 w-3.5" />
             </span>
             <span className="text-xs font-semibold tracking-tight text-slate-800">
-              CuraOS · Phase 1 Auth &amp; RBAC
+              CuraOS Health Cloud · Secure Portal
             </span>
           </div>
 
@@ -296,7 +306,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
                     type="button"
                     onClick={() => {
                       setEmail(preset.email);
-                      setPassword('Password@123');
+                      setPassword('');
                       setError(null);
                     }}
                     className={`text-left px-3 py-2 rounded-xl border text-xs transition cursor-pointer ${
@@ -368,6 +378,23 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
             {/* Mode 1: Password Login */}
             {mode === 'password' && (
               <form onSubmit={handlePasswordLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Clinic Specialty (Locked on First Setup)
+                  </label>
+                  <select
+                    value={specialty}
+                    onChange={(e) => setSpecialty(e.target.value as SpecialtyId)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none"
+                  >
+                    {(Object.keys(SPECIALTIES) as SpecialtyId[]).map((key) => (
+                      <option key={key} value={key}>
+                        {SPECIALTIES[key].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
                     Work Email

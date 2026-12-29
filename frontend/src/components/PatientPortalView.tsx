@@ -8,15 +8,16 @@ import {
   Clock,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   FileText,
-  FlaskConical,
+  KeyRound,
   LogOut,
   Mail,
   MessageCircle,
   Plus,
   ShieldCheck,
   Smartphone,
-  Upload,
   User,
   X,
 } from 'lucide-react';
@@ -69,15 +70,6 @@ interface PortalPrescription {
   followUpDate: string;
 }
 
-interface PortalReport {
-  id: string;
-  title: string;
-  category: string;
-  date: string;
-  fileName: string;
-  summary: string;
-}
-
 interface PortalInvoice {
   id: string;
   invoiceNumber: string;
@@ -99,7 +91,6 @@ type PortalTab =
   | 'appointments'
   | 'messages'
   | 'prescriptions'
-  | 'reports'
   | 'invoices'
   | 'profile';
 
@@ -118,13 +109,20 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
   const [token, setToken] = useState<string | null>(() =>
     sessionStorage.getItem('curaos_patient_token')
   );
-  const [identifier, setIdentifier] = useState('agarwaljorhat.900@gmail.com');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [signupName, setSignupName] = useState('');
+  const [signupPhone, setSignupPhone] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot'>('login');
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [tab, setTab] = useState<PortalTab>('appointments');
 
   const [patient, setPatient] = useState<PatientProfile | null>(null);
   const [appointments, setAppointments] = useState<PortalAppointment[]>([]);
   const [prescriptions, setPrescriptions] = useState<PortalPrescription[]>([]);
-  const [reports, setReports] = useState<PortalReport[]>([]);
   const [invoices, setInvoices] = useState<PortalInvoice[]>([]);
   const [messages, setMessages] = useState<PortalDispatchMessage[]>([]);
 
@@ -147,8 +145,6 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
 
   // Profile edit state
   const [profileDraft, setProfileDraft] = useState<PatientProfile | null>(null);
-  const [uploadTitle, setUploadTitle] = useState('');
-  const [uploadCategory, setUploadCategory] = useState('Dental X-Ray');
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -159,7 +155,6 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
         patient: PatientProfile;
         appointments: PortalAppointment[];
         prescriptions: PortalPrescription[];
-        reports: PortalReport[];
         invoices: PortalInvoice[];
         messages: PortalDispatchMessage[];
       }>('/patient-portal/me', { token: authToken });
@@ -167,7 +162,6 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
       setProfileDraft(res.patient);
       setAppointments(res.appointments);
       setPrescriptions(res.prescriptions);
-      setReports(res.reports);
       setInvoices(res.invoices);
       setMessages(res.messages ?? []);
     } catch {
@@ -212,15 +206,77 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setFeedback(null);
     try {
-      const res = await apiFetch<{ token: string }>('/patient-portal/login', {
+      const res = await apiFetch<{
+        token: string;
+        mustChangePassword?: boolean;
+        message: string;
+      }>('/patient-portal/login', {
         method: 'POST',
-        body: JSON.stringify({ identifier }),
+        body: JSON.stringify({ identifier, password }),
       });
       sessionStorage.setItem('curaos_patient_token', res.token);
+      setMustChangePassword(Boolean(res.mustChangePassword));
+      setPassword('');
+      setConfirmPassword('');
       setToken(res.token);
+      if (res.mustChangePassword) setFeedback(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in.');
+      setError(err instanceof Error ? err.message : 'Invalid credentials.');
+    }
+  };
+
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    try {
+      const res = await apiFetch<{ token: string; message: string }>('/patient-portal/signup', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: signupName,
+          phone: signupPhone,
+          email: signupEmail,
+          password,
+          confirmPassword,
+        }),
+      });
+      sessionStorage.setItem('curaos_patient_token', res.token);
+      setMustChangePassword(false);
+      setPassword('');
+      setConfirmPassword('');
+      setToken(res.token);
+      setFeedback(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign up failed.');
+    }
+  };
+
+  const handleSetNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setError(null);
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    try {
+      const res = await apiFetch<{ message: string }>('/patient-portal/set-password', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ password, confirmPassword }),
+      });
+      setMustChangePassword(false);
+      setPassword('');
+      setConfirmPassword('');
+      setFeedback(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update password.');
     }
   };
 
@@ -324,17 +380,6 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
     doc.save(`${rx.rxNumber}.pdf`);
   };
 
-  const downloadReportPdf = (rep: PortalReport) => {
-    const doc = new jsPDF();
-    doc.setFontSize(16);
-    doc.text(`Aurelia Health — ${rep.title}`, 14, 20);
-    doc.setFontSize(11);
-    doc.text(`Patient: ${patient?.fullName} (${patient?.mrn})`, 14, 32);
-    doc.text(`Category: ${rep.category} · Date: ${rep.date}`, 14, 39);
-    doc.text(`Clinical Summary: ${rep.summary}`, 14, 50, { maxWidth: 180 });
-    doc.save(rep.fileName);
-  };
-
   const downloadInvoicePdf = (inv: PortalInvoice) => {
     const doc = new jsPDF();
     doc.setFontSize(18);
@@ -348,10 +393,10 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
     doc.save(`${inv.invoiceNumber}.pdf`);
   };
 
-  // Unauthenticated Patient Login View
+  // Unauthenticated Patient Login / Sign Up View (Password-based, no OTP)
   if (!token) {
     return (
-      <div className="min-h-screen bg-[#FAFAFB] flex items-center justify-center p-4">
+      <div className="min-h-screen bg-[#F4F6F9] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200/80 p-6 sm:p-8 shadow-lg space-y-5 animate-scale-in">
           <button
             type="button"
@@ -362,13 +407,44 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
           </button>
 
           <div className="space-y-1">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium">
-              <ShieldCheck className="h-3.5 w-3.5" /> Phase 16 · Patient Self-Service Portal
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[11px] font-medium">
+              <ShieldCheck className="h-3.5 w-3.5" /> Patient Self-Service Portal
             </div>
-            <h1 className="text-2xl font-semibold text-slate-900">Patient Portal Sign In</h1>
+            <h1 className="text-2xl font-semibold text-slate-900">
+              {authMode === 'login' && 'Patient Portal Sign In'}
+              {authMode === 'signup' && 'Create Patient Account'}
+              {authMode === 'forgot' && 'Forgot Password'}
+            </h1>
             <p className="text-xs text-slate-500">
-              Book or reschedule visits, download prescriptions, lab reports &amp; invoices.
+              View your own appointments, prescriptions, lab reports &amp; invoices.
             </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setError(null);
+              }}
+              className={`py-2 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                authMode === 'login' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('signup');
+                setError(null);
+              }}
+              className={`py-2 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                authMode === 'signup' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              Sign Up
+            </button>
           </div>
 
           {error && (
@@ -377,27 +453,238 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Registered Email or Mobile Number
-              </label>
-              <input
-                type="text"
-                required
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
-              />
+          {feedback && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
+              {feedback}
             </div>
-            <button
-              type="submit"
-              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium cursor-pointer"
-            >
-              Enter Patient Portal
-            </button>
-          </form>
+          )}
+
+          {authMode === 'login' && (
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mobile Number or Patient ID (MRN)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="e.g. 9845011223 or MRN-1001"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-700">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode('forgot')}
+                    className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-3.5 pr-10 py-2.5 text-sm focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((s) => !s)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Toggle password visibility"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer"
+              >
+                Sign In to Patient Portal
+              </button>
+            </form>
+          )}
+
+          {authMode === 'signup' && (
+            <form onSubmit={handleSignup} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={signupName}
+                  onChange={(e) => setSignupName(e.target.value)}
+                  placeholder="Enter your full name"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mobile Number *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={signupPhone}
+                  onChange={(e) => setSignupPhone(e.target.value)}
+                  placeholder="10-digit mobile number"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Email (Optional)
+                </label>
+                <input
+                  type="email"
+                  value={signupEmail}
+                  onChange={(e) => setSignupEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Create Password (min 8 chars) *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Create a strong password"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-3.5 pr-10 py-2.5 text-sm focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((s) => !s)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirm Password *
+                </label>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer"
+              >
+                Create Password &amp; Sign Up
+              </button>
+            </form>
+          )}
+
+          {authMode === 'forgot' && (
+            <div className="space-y-4 text-xs text-slate-600">
+              <div className="rounded-xl bg-blue-50 border border-blue-200 p-4 space-y-2 text-blue-900">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <KeyRound className="h-4 w-4 text-blue-600" /> Doctor / Clinic Reset Required
+                </div>
+                <p className="leading-relaxed">
+                  For patient data safety, only your clinic&apos;s <strong>Doctor</strong> or
+                  authorized <strong>Admin</strong> can issue a one-time temporary password after
+                  verifying your identity at the clinic or by phone.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthMode('login')}
+                className="w-full py-2.5 rounded-xl bg-slate-900 text-white font-medium cursor-pointer"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          )}
         </div>
+      </div>
+    );
+  }
+
+  // First-Login Forced Password Setup Screen (when logged in with a clinic temp password)
+  if (mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F9] flex items-center justify-center p-4">
+        <form
+          onSubmit={handleSetNewPassword}
+          className="max-w-md w-full bg-white rounded-2xl border border-slate-200/80 p-6 sm:p-8 shadow-lg space-y-4"
+        >
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[11px] font-medium">
+            <KeyRound className="h-3.5 w-3.5" /> First-Login Security Setup
+          </div>
+          <h1 className="text-xl font-semibold text-slate-900">Create Your New Password</h1>
+          <p className="text-xs text-slate-500">
+            You signed in with a one-time temporary password. Create and confirm a permanent password to continue.
+          </p>
+          {error && (
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              New Password (min 8 chars)
+            </label>
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 pr-10 text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Confirm New Password
+            </label>
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer"
+          >
+            Save New Password &amp; Enter Portal
+          </button>
+        </form>
       </div>
     );
   }
@@ -456,7 +743,6 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
             { id: 'appointments', label: 'Appointments', icon: Calendar },
             { id: 'messages', label: `Confirmations & Alerts (${messages.length})`, icon: MessageCircle },
             { id: 'prescriptions', label: 'Prescriptions', icon: FileText },
-            { id: 'reports', label: 'Lab Reports', icon: FlaskConical },
             { id: 'invoices', label: 'Invoices', icon: CreditCard },
             { id: 'profile', label: 'My Profile', icon: User },
           ].map((t) => {
@@ -680,79 +966,6 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
                 </div>
               </div>
             ))}
-          </div>
-        )}
-
-        {/* TAB 3: REPORTS (VIEW, UPLOAD & DOWNLOAD PDF) */}
-        {tab === 'reports' && (
-          <div className="space-y-4">
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col sm:flex-row sm:items-center gap-3 shadow-2xs">
-              <input
-                type="text"
-                value={uploadTitle}
-                onChange={(e) => setUploadTitle(e.target.value)}
-                placeholder="Report Title (e.g. Dental OPG X-Ray)"
-                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
-              <select
-                value={uploadCategory}
-                onChange={(e) => setUploadCategory(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              >
-                <option>Dental X-Ray</option>
-                <option>OPG Scan</option>
-                <option>Lab Report</option>
-              </select>
-              <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium cursor-pointer shrink-0">
-                <Upload className="h-3.5 w-3.5" />
-                <span>Upload Report</span>
-                <input
-                  type="file"
-                  className="hidden"
-                  accept=".pdf,.png,.jpg,.jpeg"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file || !token) return;
-                    const res = await apiFetch<{ reports: PortalReport[]; message: string }>(
-                      '/patient-portal/reports',
-                      {
-                        method: 'POST',
-                        token,
-                        body: JSON.stringify({
-                          title: uploadTitle.trim() || file.name.replace(/\.[^/.]+$/, ''),
-                          category: uploadCategory,
-                          fileName: file.name,
-                        }),
-                      }
-                    );
-                    setReports(res.reports);
-                    setUploadTitle('');
-                    setFeedback(res.message);
-                  }}
-                />
-              </label>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 shadow-2xs">
-              {reports.map((rep) => (
-                <div key={rep.id} className="p-5 flex items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <div className="text-sm font-semibold text-slate-900">{rep.title}</div>
-                    <div className="text-xs text-slate-500">
-                      {rep.category} · {rep.date}
-                    </div>
-                    <div className="text-xs text-emerald-700">{rep.summary}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => downloadReportPdf(rep)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer shrink-0"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Download Report
-                  </button>
-                </div>
-              ))}
-            </div>
           </div>
         )}
 

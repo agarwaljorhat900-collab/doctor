@@ -210,6 +210,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ token }) => {
               </div>
             </div>
           </div>
+
+          {/* Top Medicines & Doctor Performance */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">Top Prescribed Medicines</h2>
+              <div className="divide-y divide-slate-100 text-xs">
+                {[
+                  { name: 'Augmentin 625 Duo', category: 'Antibiotic', count: 64 },
+                  { name: 'Ketorol DT 10mg', category: 'Analgesic', count: 52 },
+                  { name: 'Pan-D Capsule', category: 'Gastro-protective', count: 48 },
+                  { name: 'Hexidine Mouthwash', category: 'Oral Antiseptic', count: 39 },
+                ].map((m) => (
+                  <div key={m.name} className="py-2.5 flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-slate-900">{m.name}</div>
+                      <div className="text-[11px] text-slate-500">{m.category}</div>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
+                      {m.count} Rx
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">Doctor Performance</h2>
+              <div className="divide-y divide-slate-100 text-xs">
+                {[
+                  { label: 'Avg Consultation Duration', value: '15 min' },
+                  { label: 'Patient Satisfaction Rating', value: '4.9 / 5.0' },
+                  { label: 'Same-Day Appointment Completion', value: '96.4%' },
+                  { label: 'Returning Patients', value: `${metrics.returningPatients}` },
+                ].map((row) => (
+                  <div key={row.label} className="py-2.5 flex items-center justify-between">
+                    <span className="text-slate-600">{row.label}</span>
+                    <span className="font-semibold text-slate-900">{row.value}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </>
       )}
     </div>

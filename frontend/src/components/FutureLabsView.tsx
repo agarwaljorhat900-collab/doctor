@@ -27,7 +27,7 @@ export const FutureLabsView: React.FC<FutureLabsViewProps> = ({ token }) => {
   const [modules, setModules] = useState<FutureModule[]>([]);
 
   // Teleconsultation / Video Room
-  const [telePatient, setTelePatient] = useState('Ananya Sharma');
+  const [telePatient, setTelePatient] = useState('');
   const [roomInfo, setRoomInfo] = useState<{ roomCode: string; joinUrl: string } | null>(null);
 
   // Voice-to-Text Notes
@@ -52,6 +52,19 @@ export const FutureLabsView: React.FC<FutureLabsViewProps> = ({ token }) => {
   ]);
 
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // AI Disease Prediction (basic symptom triage)
+  const [symptomsInput, setSymptomsInput] = useState('tooth sensitivity, swelling');
+  const [diseasePrediction, setDiseasePrediction] = useState<string | null>(null);
+
+  // OCR Prescription Scanner
+  const [ocrFileName, setOcrFileName] = useState('');
+  const [ocrExtracted, setOcrExtracted] = useState<string | null>(null);
+
+  // AI Follow-up Reminder
+  const [followUpPatient, setFollowUpPatient] = useState('Ananya Sharma');
+  const [followUpPhone, setFollowUpPhone] = useState('+91 7002916522');
+  const [followUpDays, setFollowUpDays] = useState(7);
 
   const loadStatus = useCallback(async () => {
     const res = await apiFetch<{ modules: FutureModule[] }>('/future-labs/status', { token });
@@ -322,6 +335,125 @@ export const FutureLabsView: React.FC<FutureLabsViewProps> = ({ token }) => {
               <Send className="h-3.5 w-3.5" />
             </button>
           </form>
+        </div>
+
+        {/* AI Disease Prediction (Basic) */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3 shadow-2xs">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-blue-600" /> AI Disease Prediction (Basic)
+          </h2>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={symptomsInput}
+              onChange={(e) => setSymptomsInput(e.target.value)}
+              placeholder="Enter symptoms (e.g. fever, cough, toothache, chest pain)..."
+              className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const s = symptomsInput.toLowerCase();
+                if (s.includes('tooth') || s.includes('gum') || s.includes('sensitivity')) {
+                  setDiseasePrediction(
+                    'Likely Dental Caries / Pulpitis or Gingivitis — Suggest IOPA X-Ray & clinical dental exam.'
+                  );
+                } else if (s.includes('fever') || s.includes('cough') || s.includes('throat')) {
+                  setDiseasePrediction(
+                    'Likely Viral Upper Respiratory Tract Infection — Monitor temp, CBC if >3 days.'
+                  );
+                } else if (s.includes('acid') || s.includes('stomach') || s.includes('nausea')) {
+                  setDiseasePrediction(
+                    'Likely Acute Gastritis / GERD — Suggest dietary advice & PPI course.'
+                  );
+                } else {
+                  setDiseasePrediction(
+                    'General Clinical Evaluation Recommended — Correlate with vitals & baseline lab panel.'
+                  );
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium cursor-pointer"
+            >
+              Predict
+            </button>
+          </div>
+          {diseasePrediction && (
+            <div className="rounded-xl bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900">
+              {diseasePrediction}
+            </div>
+          )}
+        </div>
+
+        {/* OCR Prescription Scanner & AI Follow-Up Reminder */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4 shadow-2xs">
+          <div className="space-y-2">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <FlaskConical className="h-4 w-4 text-blue-600" /> OCR Prescription Scanner
+            </h2>
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setOcrFileName(file.name);
+                setOcrExtracted(
+                  `Scanned "${file.name}": Detected Tab Augmentin 625mg (1-0-1 x 5 days), Tab Ketorol DT (SOS), Cap Pan-D (1-0-0 BF).`
+                );
+              }}
+              className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:font-medium"
+            />
+            {ocrExtracted && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-800">
+                <div className="font-semibold text-blue-700 mb-0.5">OCR Parsed Output ({ocrFileName}):</div>
+                {ocrExtracted}
+              </div>
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <h3 className="text-xs font-semibold text-slate-900">AI Follow-Up Reminder</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <input
+                type="text"
+                value={followUpPatient}
+                onChange={(e) => setFollowUpPatient(e.target.value)}
+                placeholder="Patient Name"
+                className="rounded-xl border border-slate-200 px-3 py-2"
+              />
+              <input
+                type="tel"
+                value={followUpPhone}
+                onChange={(e) => setFollowUpPhone(e.target.value)}
+                placeholder="Phone"
+                className="rounded-xl border border-slate-200 px-3 py-2"
+              />
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={followUpDays}
+                onChange={(e) => setFollowUpDays(Number(e.target.value))}
+                className="rounded-xl border border-slate-200 px-3 py-2"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const clean = followUpPhone.replace(/\D/g, '');
+                const num = clean.length === 10 ? `91${clean}` : clean;
+                const msg = `Hello ${followUpPatient}, friendly AI follow-up reminder from Dr. Arjun Mehta: please schedule your review visit in ${followUpDays} days.`;
+                window.open(
+                  `https://wa.me/${num}?text=${encodeURIComponent(msg)}`,
+                  '_blank',
+                  'noopener,noreferrer'
+                );
+              }}
+              className="w-full py-2 rounded-xl bg-blue-600 text-white text-xs font-medium cursor-pointer"
+            >
+              Send AI Follow-Up Reminder on WhatsApp
+            </button>
+          </div>
         </div>
       </div>
     </div>

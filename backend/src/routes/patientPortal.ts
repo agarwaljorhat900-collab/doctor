@@ -1,7 +1,17 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { generateSessionToken, sha256 } from '../auth/crypto.js';
+import {
+  generateSessionToken,
+  hashPassword,
+  sha256,
+  verifyPassword,
+} from '../auth/crypto.js';
+import { recordActivity } from '../auth/store.js';
+import { normalizeIndianPhone, phoneLast10 } from '../config/istTime.js';
+import { readLocalStore, writeLocalStore } from '../config/localStore.js';
+import { getSupabaseAdmin } from '../config/supabase.js';
+import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import {
   createExternalAppointment,
   formatTime12h,
@@ -9,7 +19,14 @@ import {
   getAppointmentsSnapshot,
   getDispatchLogsSnapshot,
 } from './appointments.js';
+import { getBillingSnapshot } from './billing.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
+import {
+  ensurePatientRecord,
+  findPatientByIdentifier,
+  updatePatientBasicProfile,
+} from './patients.js';
+import { getPrescriptionsSnapshot } from './prescriptions.js';
 
 export const patientPortalRouter = Router();
 
@@ -41,7 +58,49 @@ interface PortalAppointment {
   doctorName: string;
 }
 
-const portalSessions = new Map<string, string>(); // tokenHash -> patientId
+interface PatientCredentialRecord {
+  patientId: string;
+  mrn: string;
+  phoneLast10: string;
+  passwordHash: string;
+  mustChangePassword: boolean;
+  supabaseUserId?: string;
+  updatedAt: string;
+}
+
+const patientCredentials = readLocalStore<PatientCredentialRecord[]>('patient_credentials', []);
+const portalSessions = new Map<string, PatientPortalAccount>(); // tokenHash -> account
+
+function persistCredentials(): void {
+  writeLocalStore<PatientCredentialRecord[]>('patient_credentials', patientCredentials);
+}
+
+async function syncPatientToSupabaseAuth(
+  mrn: string,
+  phone: string,
+  password: string,
+  existingUserId?: string
+): Promise<string | undefined> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return existingUserId;
+  const syntheticEmail = `${mrn.toLowerCase().replace(/[^a-z0-9]/g, '')}@patient.curaos.local`;
+  try {
+    if (existingUserId) {
+      await supabase.auth.admin.updateUserById(existingUserId, { password });
+      return existingUserId;
+    }
+    const { data } = await supabase.auth.admin.createUser({
+      email: syntheticEmail,
+      phone: normalizeIndianPhone(phone).replace(/\s+/g, ''),
+      password,
+      email_confirm: true,
+      user_metadata: { mrn, role: 'patient' },
+    });
+    return data.user?.id;
+  } catch {
+    return existingUserId;
+  }
+}
 
 // Seeded patient portal account (explicitly excludes internalNotes, staffNotes, crmAnalytics)
 const portalPatient: PatientPortalAccount = {
@@ -154,31 +213,269 @@ const portalInvoices = [
 function requirePatientSession(tokenHeader?: string): PatientPortalAccount | null {
   const token = tokenHeader?.startsWith('Bearer ') ? tokenHeader.slice(7) : null;
   if (!token) return null;
-  const patientId = portalSessions.get(sha256(token));
-  if (!patientId || patientId !== portalPatient.id) return null;
-  return portalPatient;
+  const sessionAccount = portalSessions.get(sha256(token));
+  if (!sessionAccount) return null;
+  return resolvePatientAccount(sessionAccount.mrn) ?? sessionAccount;
 }
 
-// 1. Patient Portal Login (Phone / Email + Demo 1-Click)
-patientPortalRouter.post('/login', (req, res) => {
+function resolvePatientAccount(identifier: string): PatientPortalAccount | null {
+  const crmPatient = findPatientByIdentifier(identifier);
+  if (crmPatient) {
+    return {
+      id: crmPatient.id,
+      mrn: crmPatient.mrn,
+      fullName: crmPatient.fullName,
+      phone: crmPatient.phone,
+      email: crmPatient.email || 'patient@aureliahealth.in',
+      age: crmPatient.age,
+      gender: crmPatient.gender,
+      dob: crmPatient.dob,
+      address: crmPatient.address,
+      bloodGroup: crmPatient.bloodGroup,
+      abhaId: crmPatient.abhaId,
+      emergencyContactName: crmPatient.emergencyContact.name,
+      emergencyContactPhone: crmPatient.emergencyContact.phone,
+    };
+  }
+
+  return null;
+}
+
+// 1A. Patient Self Sign-Up (Mobile Number + Name + Password)
+patientPortalRouter.post('/signup', async (req, res) => {
   const schema = z.object({
-    identifier: z.string().min(3),
+    fullName: z.string().min(2, 'Full name is required.'),
+    phone: z.string().min(10, 'Valid 10-digit mobile number is required.'),
+    email: z.string().email().optional().or(z.literal('')),
+    password: z.string().min(8, 'Password must be at least 8 characters.'),
+    confirmPassword: z.string().min(8),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Enter your registered phone number or email.' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid signup details.' });
+    return;
+  }
+  if (parsed.data.password !== parsed.data.confirmPassword) {
+    res.status(400).json({ error: 'Passwords do not match.' });
+    return;
+  }
+
+  const p10 = phoneLast10(parsed.data.phone);
+  if (p10.length < 10) {
+    res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number.' });
+    return;
+  }
+
+  const existingCred = patientCredentials.find((c) => c.phoneLast10 === p10);
+  if (existingCred) {
+    res.status(409).json({
+      error: 'An account with this mobile number already exists. Please sign in.',
+    });
+    return;
+  }
+
+  const crmPatient = ensurePatientRecord({
+    fullName: parsed.data.fullName,
+    phone: parsed.data.phone,
+    email: parsed.data.email || undefined,
+    source: 'Patient Portal Sign Up',
+  });
+
+  const supabaseUserId = await syncPatientToSupabaseAuth(
+    crmPatient.mrn,
+    crmPatient.phone,
+    parsed.data.password
+  );
+
+  patientCredentials.unshift({
+    patientId: crmPatient.id,
+    mrn: crmPatient.mrn,
+    phoneLast10: p10,
+    passwordHash: hashPassword(parsed.data.password),
+    mustChangePassword: false,
+    supabaseUserId,
+    updatedAt: new Date().toISOString(),
+  });
+  persistCredentials();
+
+  const account = resolvePatientAccount(crmPatient.mrn)!;
+  const token = generateSessionToken();
+  portalSessions.set(sha256(token), account);
+
+  res.status(201).json({
+    token,
+    patient: account,
+    mustChangePassword: false,
+    message: `Account created (${crmPatient.mrn}). Welcome, ${account.fullName}.`,
+  });
+});
+
+// 1B. Patient Password Login (Mobile Number or Patient ID / MRN + Password)
+patientPortalRouter.post('/login', (req, res) => {
+  const schema = z.object({
+    identifier: z.string().min(3, 'Enter your mobile number or Patient ID (MRN).'),
+    password: z.string().min(1, 'Password is required.'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Credentials required.' });
+    return;
+  }
+
+  const account = resolvePatientAccount(parsed.data.identifier);
+  if (!account) {
+    res.status(401).json({ error: 'Invalid mobile number / Patient ID or password.' });
+    return;
+  }
+
+  const p10 = phoneLast10(account.phone);
+  const cred = patientCredentials.find(
+    (c) =>
+      c.patientId === account.id ||
+      c.mrn.toLowerCase() === account.mrn.toLowerCase() ||
+      (p10 && c.phoneLast10 === p10)
+  );
+
+  if (!cred || !verifyPassword(parsed.data.password, cred.passwordHash)) {
+    res.status(401).json({ error: 'Invalid mobile number / Patient ID or password.' });
     return;
   }
 
   const token = generateSessionToken();
-  portalSessions.set(sha256(token), portalPatient.id);
+  portalSessions.set(sha256(token), account);
 
   res.json({
     token,
-    patient: portalPatient,
-    message: `Welcome back, ${portalPatient.fullName}.`,
+    patient: account,
+    mustChangePassword: cred.mustChangePassword,
+    message: cred.mustChangePassword
+      ? 'Please create a new permanent password before continuing.'
+      : `Welcome back, ${account.fullName}.`,
   });
 });
+
+// 1C. First-Login Password Creation / Confirmation
+patientPortalRouter.post('/set-password', async (req, res) => {
+  const patient = requirePatientSession(req.headers.authorization);
+  if (!patient) {
+    res.status(401).json({ error: 'Patient session required.' });
+    return;
+  }
+
+  const schema = z.object({
+    password: z.string().min(8, 'Password must be at least 8 characters.'),
+    confirmPassword: z.string().min(8),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password.' });
+    return;
+  }
+  if (parsed.data.password !== parsed.data.confirmPassword) {
+    res.status(400).json({ error: 'Passwords do not match.' });
+    return;
+  }
+
+  const p10 = phoneLast10(patient.phone);
+  const cred = patientCredentials.find(
+    (c) => c.patientId === patient.id || (p10 && c.phoneLast10 === p10)
+  );
+  if (!cred) {
+    res.status(404).json({ error: 'Patient credential record not found.' });
+    return;
+  }
+
+  cred.passwordHash = hashPassword(parsed.data.password);
+  cred.mustChangePassword = false;
+  cred.updatedAt = new Date().toISOString();
+  cred.supabaseUserId = await syncPatientToSupabaseAuth(
+    patient.mrn,
+    patient.phone,
+    parsed.data.password,
+    cred.supabaseUserId
+  );
+  persistCredentials();
+
+  res.json({ updated: true, message: 'New password saved securely.' });
+});
+
+// 1D. Doctor / Authorized Admin-Only: Create Account or Reset Temporary Password (Server-side + Logged)
+patientPortalRouter.post(
+  '/admin-reset-password',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    if (!req.user || (req.user.role !== 'doctor' && req.user.role !== 'admin')) {
+      res.status(403).json({
+        error: 'Forbidden: Only that clinic’s Doctor or authorized Admin can issue a temporary password.',
+      });
+      return;
+    }
+
+    const schema = z.object({
+      patientId: z.string().min(2),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Patient ID or MRN is required.' });
+      return;
+    }
+
+    const crmPatient = findPatientByIdentifier(parsed.data.patientId);
+    if (!crmPatient) {
+      res.status(404).json({ error: 'Patient not found in this clinic.' });
+      return;
+    }
+
+    const tempPassword = `Tmp@${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const p10 = phoneLast10(crmPatient.phone);
+    const existing = patientCredentials.find(
+      (c) => c.patientId === crmPatient.id || (p10 && c.phoneLast10 === p10)
+    );
+
+    const supabaseUserId = await syncPatientToSupabaseAuth(
+      crmPatient.mrn,
+      crmPatient.phone,
+      tempPassword,
+      existing?.supabaseUserId
+    );
+
+    if (existing) {
+      existing.passwordHash = hashPassword(tempPassword);
+      existing.mustChangePassword = true;
+      existing.supabaseUserId = supabaseUserId;
+      existing.updatedAt = new Date().toISOString();
+    } else {
+      patientCredentials.unshift({
+        patientId: crmPatient.id,
+        mrn: crmPatient.mrn,
+        phoneLast10: p10,
+        passwordHash: hashPassword(tempPassword),
+        mustChangePassword: true,
+        supabaseUserId,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    persistCredentials();
+
+    recordActivity({
+      userId: req.user.id,
+      actorName: req.user.fullName,
+      actorRole: req.user.role,
+      action: 'patient.temp_password_issued',
+      resource: 'patient_credentials',
+      details: `Issued one-time temporary portal password for ${crmPatient.fullName} (${crmPatient.mrn})`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    res.json({
+      mrn: crmPatient.mrn,
+      patientName: crmPatient.fullName,
+      phone: crmPatient.phone,
+      tempPassword,
+      message: `One-time temporary password issued for ${crmPatient.fullName} (${crmPatient.mrn}). Patient must change it on first login.`,
+    });
+  }
+);
 
 // 2. Get Sanitized Patient Portal Bundle (ZERO internal notes / CRM analytics / staff notes)
 patientPortalRouter.get('/me', (req, res) => {
@@ -188,38 +485,53 @@ patientPortalRouter.get('/me', (req, res) => {
     return;
   }
 
-  // Sync statuses from live CRM appointments
-  const crmApts = getAppointmentsSnapshot();
-  const syncedAppointments = portalAppointments.map((pa) => {
-    const match = crmApts.find((c) => c.bookingId === pa.bookingId || c.id === pa.id);
-    if (!match) return pa;
-    return {
-      ...pa,
-      appointmentDate: match.appointmentDate,
-      startTime: match.startTime,
-      endTime: match.endTime,
-      status: match.status === 'rejected' ? 'cancelled' : match.status,
-    };
-  });
+  // Sync statuses from live CRM appointments (strictly own records only)
+  const cleanPhone = phoneLast10(patient.phone);
+  const crmApts = getAppointmentsSnapshot().filter(
+    (c) =>
+      phoneLast10(c.patientPhone) === cleanPhone ||
+      c.patientName.toLowerCase() === patient.fullName.toLowerCase()
+  );
+  const syncedAppointments = crmApts.map((c) => ({
+    id: c.id,
+    bookingId: c.bookingId,
+    specialty: c.specialty,
+    appointmentDate: c.appointmentDate,
+    startTime: c.startTime,
+    endTime: c.endTime,
+    visitType: c.visitType,
+    status: c.status === 'rejected' ? 'cancelled' : c.status,
+    doctorName: getDoctorProfileSnapshot().doctorName,
+  }));
 
-  const cleanPhone = patient.phone.replace(/\D/g, '').slice(-10);
+  const cleanName = patient.fullName.trim().toLowerCase();
+  const ownRx = getPrescriptionsSnapshot().filter(
+    (r) =>
+      (cleanPhone && phoneLast10(r.patientPhone) === cleanPhone) ||
+      r.patientName.trim().toLowerCase() === cleanName
+  );
+  const ownInvoices = getBillingSnapshot().invoices.filter(
+    (inv) =>
+      (cleanPhone && phoneLast10(inv.patientPhone) === cleanPhone) ||
+      inv.patientName.trim().toLowerCase() === cleanName
+  );
+
   const messages = getDispatchLogsSnapshot().filter(
     (d) =>
-      d.recipient.replace(/\D/g, '').includes(cleanPhone) ||
-      d.recipient.toLowerCase() === patient.email.toLowerCase()
+      (cleanPhone && d.recipient.replace(/\D/g, '').includes(cleanPhone)) ||
+      (patient.email && d.recipient.toLowerCase() === patient.email.toLowerCase())
   );
 
   res.json({
     patient,
     appointments: syncedAppointments,
-    prescriptions: portalPrescriptions,
-    reports: portalReports,
-    invoices: portalInvoices,
+    prescriptions: ownRx,
+    invoices: ownInvoices,
     messages,
   });
 });
 
-// 3. Update Own Profile
+// 3. Update Own Profile (persisted to the enrolled patient's own record)
 patientPortalRouter.put('/profile', (req, res) => {
   const patient = requirePatientSession(req.headers.authorization);
   if (!patient) {
@@ -230,10 +542,10 @@ patientPortalRouter.put('/profile', (req, res) => {
   const schema = z.object({
     fullName: z.string().min(2),
     phone: z.string().min(7),
-    email: z.string().email(),
-    address: z.string().max(300),
-    emergencyContactName: z.string().max(120),
-    emergencyContactPhone: z.string().max(30),
+    email: z.string().email().optional().or(z.literal('')).default(''),
+    address: z.string().max(300).default(''),
+    emergencyContactName: z.string().max(120).default(''),
+    emergencyContactPhone: z.string().max(30).default(''),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -241,8 +553,18 @@ patientPortalRouter.put('/profile', (req, res) => {
     return;
   }
 
-  Object.assign(portalPatient, parsed.data);
-  res.json({ patient: portalPatient, message: 'Your profile has been updated.' });
+  updatePatientBasicProfile(patient.id, parsed.data);
+  const updatedAccount = resolvePatientAccount(patient.mrn) ?? {
+    ...patient,
+    ...parsed.data,
+  };
+  const tokenHeader = req.headers.authorization;
+  const rawToken = tokenHeader?.startsWith('Bearer ') ? tokenHeader.slice(7) : null;
+  if (rawToken) {
+    portalSessions.set(sha256(rawToken), updatedAccount);
+  }
+
+  res.json({ patient: updatedAccount, message: 'Your profile has been updated.' });
 });
 
 // 4. Book Appointment (within working hours only)

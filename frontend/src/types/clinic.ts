@@ -81,6 +81,8 @@ export interface SpecialtyConfig {
   primaryAction: string;
   secondaryAction: string;
   sampleVisitTitle: string;
+  services: string[];
+  clinicalFields: Array<{ key: string; label: string; placeholder: string }>;
 }
 
 export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
@@ -94,6 +96,16 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'New OPD Consultation',
     secondaryAction: 'Quick Vitals & Rx',
     sampleVisitTitle: 'Annual Metabolic Review',
+    services: [
+      'General OPD Consultation',
+      'Fever & Viral Infection Care',
+      'Diabetes & Hypertension Review',
+      'ECG & Preventive Health Check',
+    ],
+    clinicalFields: [
+      { key: 'systemicExam', label: 'Systemic Examination', placeholder: 'CVS / RS / Abdomen findings' },
+      { key: 'chronicPlan', label: 'Chronic Care Plan', placeholder: 'HbA1c / BP target & lifestyle advice' },
+    ],
   },
   dentist: {
     id: 'dentist',
@@ -105,6 +117,17 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'New Dental Chair Slot',
     secondaryAction: 'Open Odontogram',
     sampleVisitTitle: 'Root Canal & Crown Prep',
+    services: [
+      'Painless Root Canal (Endodontics)',
+      'Dental Implants & Crowns',
+      'Ultrasonic Scaling & Gum Care',
+      'Invisible Aligners & Smile Design',
+      'Wisdom Tooth Extraction',
+    ],
+    clinicalFields: [
+      { key: 'toothFdi', label: 'Tooth Number (FDI)', placeholder: 'e.g. #46, #11, #36' },
+      { key: 'xrayFinding', label: 'IOPA / OPG X-Ray Finding', placeholder: 'Periapical radiolucency / Bone level' },
+    ],
   },
   physiotherapist: {
     id: 'physiotherapist',
@@ -116,6 +139,16 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'Schedule Rehab Session',
     secondaryAction: 'Log ROM Progress',
     sampleVisitTitle: 'ACL Post-Op Mobility (6/12)',
+    services: [
+      'Orthopedic & Spine Rehab',
+      'Sports Injury Physiotherapy',
+      'Post-Op Mobility Session',
+      'Electrotherapy & Dry Needling',
+    ],
+    clinicalFields: [
+      { key: 'romScore', label: 'Range of Motion (ROM)', placeholder: 'e.g. Flexion 110° / Extension 0°' },
+      { key: 'vasPain', label: 'Pain VAS Score (0–10)', placeholder: 'e.g. 4/10 on weight bearing' },
+    ],
   },
   psychologist: {
     id: 'psychologist',
@@ -127,6 +160,16 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'Book Therapy Session',
     secondaryAction: 'Confidential SOAP Note',
     sampleVisitTitle: 'CBT Follow-Up (50 min)',
+    services: [
+      'Individual CBT Therapy (50 min)',
+      'Anxiety & Stress Counseling',
+      'Adolescent Behavioral Consult',
+      'Tele-Therapy Follow-Up',
+    ],
+    clinicalFields: [
+      { key: 'intakeScale', label: 'PHQ-9 / GAD-7 Score', placeholder: 'e.g. GAD-7: 9 (Mild)' },
+      { key: 'therapyGoal', label: 'Session Focus', placeholder: 'Cognitive reframing & sleep hygiene' },
+    ],
   },
   dermatologist: {
     id: 'dermatologist',
@@ -138,6 +181,16 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'New Skin Consult',
     secondaryAction: 'Procedure & Consent',
     sampleVisitTitle: 'Laser Toning & Regimen',
+    services: [
+      'Clinical Dermatology Consult',
+      'Acne & Scar Treatment',
+      'Laser Toning / Peel Session',
+      'Hair & Scalp Trichology',
+    ],
+    clinicalFields: [
+      { key: 'skinType', label: 'Fitzpatrick Skin Type', placeholder: 'e.g. Type IV, oily/combination' },
+      { key: 'lesionSite', label: 'Lesion / Area Mapping', placeholder: 'Malar cheeks / Scalp vertex' },
+    ],
   },
   pediatrician: {
     id: 'pediatrician',
@@ -149,6 +202,16 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'Well-Child Visit',
     secondaryAction: 'Vaccine Due Tracker',
     sampleVisitTitle: '18-Month Growth & DTaP',
+    services: [
+      'Well-Child Growth Check',
+      'Pediatric Immunization / Vaccine',
+      'Pediatric Fever & Cough OPD',
+      'Newborn Nutrition Consult',
+    ],
+    clinicalFields: [
+      { key: 'growthPct', label: 'Height / Weight Percentile', placeholder: 'e.g. 50th percentile (11.2 kg)' },
+      { key: 'vaccineDue', label: 'Immunization Given / Due', placeholder: 'e.g. DTaP Booster' },
+    ],
   },
   hospital_multispecialty: {
     id: 'hospital_multispecialty',
@@ -160,6 +223,16 @@ export const SPECIALTIES: Record<SpecialtyId, SpecialtyConfig> = {
     primaryAction: 'Register Patient',
     secondaryAction: 'Department Queue',
     sampleVisitTitle: 'Cardiology Referral Consult',
+    services: [
+      'General Medicine OPD',
+      'Dental & Oral Surgery',
+      'Physiotherapy & Rehab',
+      'Diagnostics & Lab Panel',
+    ],
+    clinicalFields: [
+      { key: 'department', label: 'Department / Unit', placeholder: 'e.g. Internal Medicine / Dental' },
+      { key: 'referralNote', label: 'Triage / Referral Note', placeholder: 'Cross-department consult summary' },
+    ],
   },
 };
 
@@ -168,6 +241,7 @@ export interface Clinic {
   name: string;
   slug: string;
   specialty: SpecialtyId;
+  specialtyLocked?: boolean;
   city?: string;
   timezone: string;
   currency: string;
@@ -249,6 +323,8 @@ export type NavSectionId =
   | 'calendar'
   | 'walkin_queue'
   | 'prescriptions'
+  | 'pharmacy'
+  | 'laboratory'
   | 'billing'
   | 'reports'
   | 'enquiries'

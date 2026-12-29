@@ -6,6 +6,7 @@ import {
   CreditCard,
   Download,
   Landmark,
+  MessageCircle,
   Plus,
   QrCode,
   RotateCcw,
@@ -14,7 +15,7 @@ import {
 import { apiFetch } from '../lib/api';
 import type { AuthUser } from '../types/clinic';
 
-type PaymentMethod = 'upi' | 'cash' | 'card' | 'net_banking';
+type PaymentMethod = 'upi' | 'cash' | 'card' | 'net_banking' | 'insurance';
 
 interface InvoiceRecord {
   id: string;
@@ -67,7 +68,7 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
   const [tab, setTab] = useState<'invoices' | 'outstanding' | 'history' | 'create'>('invoices');
 
   // Create invoice state
-  const [patientName, setPatientName] = useState('Ananya Sharma');
+  const [patientName, setPatientName] = useState('');
   const [patientPhone, setPatientPhone] = useState('+91 7002916522');
   const [gstin, setGstin] = useState('29AABCA1234F1Z5');
   const [serviceDesc, setServiceDesc] = useState('Specialist OPD Consultation');
@@ -343,16 +344,32 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
                 >
                   <Download className="h-3.5 w-3.5" /> GST PDF
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = inv.patientPhone.replace(/\D/g, '');
+                    const num = clean.length === 10 ? `91${clean}` : clean;
+                    const text = `Hello ${inv.patientName}, your clinic invoice ${inv.invoiceNumber} for ₹${inv.totalAmount} (${inv.status.toUpperCase()}) is ready.`;
+                    window.open(
+                      `https://wa.me/${num}?text=${encodeURIComponent(text)}`,
+                      '_blank',
+                      'noopener,noreferrer'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-medium hover:bg-emerald-100 cursor-pointer"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                </button>
                 {canManage && inv.status !== 'paid' && inv.status !== 'refunded' && (
                   <>
-                    {(['upi', 'cash', 'card', 'net_banking'] as const).map((m) => (
+                    {(['upi', 'cash', 'card', 'insurance'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => handleSettle(inv, m)}
                         className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-medium uppercase cursor-pointer"
                       >
-                        Pay {m.replace('_', ' ')}
+                        Pay {m}
                       </button>
                     ))}
                   </>

@@ -4,29 +4,25 @@ import {
   BarChart3,
   Bell,
   Calendar,
-  ChevronDown,
   CreditCard,
   FileText,
+  FlaskConical,
   Globe,
-  Inbox,
   LayoutDashboard,
   LogOut,
-  Mail,
   Menu,
   MessageSquare,
   Moon,
+  Pill,
   Search,
   Settings,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   Stethoscope,
   Sun,
   Ticket,
-  UserCheck,
   Users,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   SPECIALTIES,
@@ -34,7 +30,6 @@ import {
   type Clinic,
   type NavSectionId,
   type Permission,
-  type SpecialtyId,
 } from '../types/clinic';
 import {
   LANGUAGE_LABELS,
@@ -47,7 +42,6 @@ interface AppShellProps {
   user: AuthUser;
   activeSection: NavSectionId;
   onNavigate: (section: NavSectionId) => void;
-  onChangeSpecialty: (specialty: SpecialtyId) => void;
   onOpenCommandPalette: () => void;
   onSignOut: () => void;
   apiOnline: boolean | null;
@@ -72,35 +66,30 @@ const NAV_GROUPS: Array<{
     group: 'Clinical',
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'doctor_portal', label: 'Doctor Portal', requiredPermission: 'clinical:write', icon: Stethoscope },
-      { id: 'reception_desk', label: 'Reception Desk', requiredPermission: 'appointments:read', icon: UserCheck },
       { id: 'schedule', label: 'Appointments', requiredPermission: 'appointments:read', icon: Calendar },
       { id: 'calendar', label: 'Calendar', requiredPermission: 'appointments:read', icon: Calendar },
       { id: 'walkin_queue', label: 'Walk-In Queue', requiredPermission: 'appointments:read', icon: Ticket },
-      { id: 'patients', label: 'Patients', requiredPermission: 'patients:read', icon: Users },
+      { id: 'patients', label: 'Patients & EMR', requiredPermission: 'patients:read', icon: Users },
       { id: 'prescriptions', label: 'Prescriptions', requiredPermission: 'clinical:write', icon: FileText },
+      { id: 'pharmacy', label: 'Pharmacy', requiredPermission: 'clinical:write', icon: Pill },
+      { id: 'laboratory', label: 'Laboratory', requiredPermission: 'clinical:write', icon: FlaskConical },
       { id: 'billing', label: 'Billing & GST', requiredPermission: 'billing:read', icon: CreditCard },
     ],
   },
   {
-    group: 'Communication',
+    group: 'Communication & Analytics',
     items: [
-      { id: 'enquiries', label: 'Enquiries', requiredPermission: 'patients:read', icon: Inbox },
       { id: 'automations', label: 'WhatsApp', requiredPermission: 'patients:read', icon: MessageSquare },
-      { id: 'sms', label: 'SMS', requiredPermission: 'patients:read', icon: Smartphone },
-      { id: 'email', label: 'Email', requiredPermission: 'patients:read', icon: Mail },
-      { id: 'crm_automation', label: 'Auto Workflows', requiredPermission: 'clinical:write', icon: Zap },
+      { id: 'reports', label: 'Reports', requiredPermission: 'patients:read', icon: BarChart3 },
+      { id: 'future_labs', label: 'AI Clinical Tools', requiredPermission: 'clinical:write', icon: Sparkles },
     ],
   },
   {
-    group: 'Practice',
+    group: 'Practice & Admin',
     items: [
-      { id: 'admin_console', label: 'Admin Console', requiredPermission: 'clinic:manage', icon: ShieldCheck },
-      { id: 'doctor_profile', label: 'Doctor Profile', icon: Stethoscope },
-      { id: 'reports', label: 'Reports', requiredPermission: 'patients:read', icon: BarChart3 },
-      { id: 'india_abdm', label: 'India / ABDM', icon: Globe },
-      { id: 'future_labs', label: 'AI & Telehealth', icon: Sparkles },
-      { id: 'security', label: 'Security & Roles', icon: Settings },
+      { id: 'doctor_profile', label: 'Doctor Profile & QR', icon: Stethoscope },
+      { id: 'admin_console', label: 'Admin & Staff', requiredPermission: 'clinic:manage', icon: ShieldCheck },
+      { id: 'security', label: 'Security & Audit', icon: Settings },
     ],
   },
 ];
@@ -112,7 +101,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   user,
   activeSection,
   onNavigate,
-  onChangeSpecialty,
   onOpenCommandPalette,
   onSignOut,
   apiOnline,
@@ -124,70 +112,36 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [specialtyMenuOpen, setSpecialtyMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const specialtyConfig = SPECIALTIES[clinic.specialty];
   const t = UI_TRANSLATIONS[language];
 
   return (
-    <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex">
-      {/* Desktop & Tablet Sidebar */}
-      <aside className="hidden md:flex md:w-60 lg:w-64 flex-col fixed inset-y-0 left-0 bg-white border-r border-slate-200/80 z-30">
+    <div className="min-h-screen bg-[#F4F6F9] text-slate-900 flex">
+      {/* Sticky Desktop & Tablet Sidebar */}
+      <aside className="hidden md:flex md:w-64 flex-col md:sticky md:top-0 md:h-screen shrink-0 bg-white border-r border-slate-200/80 z-30 shadow-[2px_0_12px_rgba(15,23,42,0.03)]">
         {/* Brand & Clinic Switcher */}
-        <div className="p-4 border-b border-slate-100">
-          <div className="flex items-center gap-2.5 px-1 mb-3">
-            <div className="h-7 w-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shadow-xs">
+        <div className="p-5 border-b border-slate-100">
+          <div className="flex items-center gap-2.5 px-1 mb-3.5">
+            <div className="h-8 w-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
               <Activity className="h-4 w-4" />
             </div>
             <span className="font-display font-semibold text-sm tracking-tight text-slate-900">
-              CuraOS
+              CuraOS Health
             </span>
-            <span className="ml-auto text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-              v1.0
+            <span className="ml-auto text-[10px] font-mono-code px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium">
+              CRM
             </span>
           </div>
 
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setSpecialtyMenuOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 text-left transition cursor-pointer"
-            >
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 truncate">
-                  {clinic.name}
-                </div>
-                <div className="text-[11px] text-slate-500 truncate">
-                  {specialtyConfig.shortLabel}
-                </div>
-              </div>
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-            </button>
-
-            {specialtyMenuOpen && (
-              <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-lg p-1.5 z-50 animate-scale-in">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Switch Specialty Mode
-                </div>
-                {(Object.keys(SPECIALTIES) as SpecialtyId[]).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      onChangeSpecialty(key);
-                      setSpecialtyMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${
-                      clinic.specialty === key
-                        ? 'bg-slate-900 text-white font-medium'
-                        : 'text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {SPECIALTIES[key].shortLabel}
-                  </button>
-                ))}
-              </div>
-            )}
+          <div className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+            <div className="text-xs font-semibold text-slate-900 truncate">
+              {clinic.name}
+            </div>
+            <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+              <span>{specialtyConfig.shortLabel}</span>
+              <span>· Locked</span>
+            </div>
           </div>
         </div>
 
@@ -218,10 +172,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => onNavigate(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] transition cursor-pointer ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] transition-colors cursor-pointer ${
                         active
-                          ? 'bg-slate-900 text-white font-medium shadow-xs'
-                          : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+                          ? 'bg-blue-600 text-white font-medium shadow-xs'
+                          : 'text-slate-600 hover:bg-blue-50/70 hover:text-blue-700'
                       }`}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
@@ -263,10 +217,10 @@ export const AppShell: React.FC<AppShellProps> = ({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 md:pl-60 lg:pl-64 flex flex-col min-w-0 pb-20 md:pb-0">
-        {/* Sticky Top Bar */}
-        <header className="sticky top-0 z-20 bg-[#FAFAFB]/85 backdrop-blur-md border-b border-slate-200/70">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
+      <div className="flex-1 flex flex-col min-w-0 pb-20 md:pb-0">
+        {/* Sticky Top Navbar */}
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_4px_rgba(15,23,42,0.03)]">
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -379,7 +333,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-5 sm:px-8 py-7">
           {children}
         </main>
       </div>

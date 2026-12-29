@@ -10,6 +10,7 @@ import {
   HeartPulse,
   History,
   IdCard,
+  KeyRound,
   Mail,
   MapPin,
   Phone,
@@ -23,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { AuthUser } from '../types/clinic';
+import { SPECIALTIES, type AuthUser, type SpecialtyId } from '../types/clinic';
 
 interface PatientVisit {
   id: string;
@@ -92,6 +93,7 @@ interface PatientRecord {
 interface PatientsViewProps {
   user: AuthUser;
   token: string;
+  specialty?: SpecialtyId;
 }
 
 const EMPTY_FORM = {
@@ -114,7 +116,12 @@ const EMPTY_FORM = {
   notes: '',
 };
 
-export const PatientsView: React.FC<PatientsViewProps> = ({ user, token }) => {
+export const PatientsView: React.FC<PatientsViewProps> = ({
+  user,
+  token,
+  specialty = 'dentist',
+}) => {
+  const specConfig = SPECIALTIES[specialty];
   const [patients, setPatients] = useState<PatientRecord[]>([]);
   const [selected, setSelected] = useState<PatientRecord | null>(null);
   const [query, setQuery] = useState('');
@@ -136,9 +143,40 @@ export const PatientsView: React.FC<PatientsViewProps> = ({ user, token }) => {
   const [reportCategory, setReportCategory] = useState('Lab Report');
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [issuedTempPassword, setIssuedTempPassword] = useState<{
+    patientName: string;
+    mrn: string;
+    tempPassword: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const canWrite = user.permissions.includes('patients:write');
+  const canResetPortalPassword = user.role === 'doctor' || user.role === 'admin';
+
+  const handleIssueTempPassword = async (patientId: string) => {
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{
+        patientName: string;
+        mrn: string;
+        tempPassword: string;
+        message: string;
+      }>('/patient-portal/admin-reset-password', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ patientId }),
+      });
+      setIssuedTempPassword({
+        patientName: res.patientName,
+        mrn: res.mrn,
+        tempPassword: res.tempPassword,
+      });
+      setFeedback(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not issue temporary password.');
+    }
+  };
 
   const syncEditForm = (p: PatientRecord) => {
     setEditForm({
@@ -358,12 +396,15 @@ export const PatientsView: React.FC<PatientsViewProps> = ({ user, token }) => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium mb-1">
-            <HeartPulse className="h-3.5 w-3.5" /> Phase 5 · 360° Patient CRM
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-medium mb-1">
+            <HeartPulse className="h-3.5 w-3.5" /> {specConfig.shortLabel} · Patient Directory &amp; EHR
           </span>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
             Patient Directory &amp; Complete EHR
           </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Specialty fields: {specConfig.clinicalFields.map((f) => f.label).join(' · ')}
+          </p>
         </div>
 
         {canWrite && (
@@ -484,7 +525,35 @@ export const PatientsView: React.FC<PatientsViewProps> = ({ user, token }) => {
                       )}
                     </div>
                   </div>
+                  {canResetPortalPassword && (
+                    <button
+                      type="button"
+                      onClick={() => handleIssueTempPassword(selected.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-medium cursor-pointer shrink-0"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Issue Portal Temp Password</span>
+                    </button>
+                  )}
                 </div>
+
+                {issuedTempPassword && issuedTempPassword.mrn === selected.mrn && (
+                  <div className="rounded-xl bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      One-time temporary password for <strong>{issuedTempPassword.patientName}</strong> ({issuedTempPassword.mrn}):{' '}
+                      <code className="font-mono-code bg-white px-2 py-0.5 rounded border border-blue-200 font-bold">
+                        {issuedTempPassword.tempPassword}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIssuedTempPassword(null)}
+                      className="text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 {/* Contact, Emergency & Insurance Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 text-xs">

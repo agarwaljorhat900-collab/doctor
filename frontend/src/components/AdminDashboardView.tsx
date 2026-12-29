@@ -253,6 +253,56 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ token })
           </div>
         </div>
       </div>
+
+      {/* Hospital Settings, Departments & Staff Management */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900">Hospital Settings &amp; Departments</h2>
+          <div className="space-y-2 text-xs">
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span className="text-slate-500">Hospital Name</span>
+              <span className="font-medium text-slate-900">Aurelia Health &amp; Dental Studio</span>
+            </div>
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span className="text-slate-500">Active Departments</span>
+              <span className="font-medium text-slate-900">Dental, Diagnostics, Pharmacy</span>
+            </div>
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span className="text-slate-500">GSTIN / ABDM</span>
+              <span className="font-mono-code text-slate-900">29AABCA1234F1Z5 · Enabled</span>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <span className="text-slate-500">Data Retention</span>
+              <span className="font-medium text-emerald-700">7-Day Auto Purge Active</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Staff Management &amp; Role-Based Permissions
+          </h2>
+          <div className="divide-y divide-slate-100 text-xs">
+            {[
+              { name: 'Dr. Arjun Mehta', role: 'Doctor', perms: 'Full Clinical, Rx, Billing, Profile, Reports & Admin' },
+              { name: 'Priya Nair', role: 'Assistant / Receptionist', perms: 'Timetable, Appointments, Auto WhatsApp & Walk-In Queue' },
+              { name: 'Kavitha R.', role: 'Nurse', perms: 'Vitals Intake, Patient Prep & Queue Coordination' },
+              { name: 'Suresh Menon', role: 'Pharmacist', perms: 'Medicine Stock, Low Stock/Expiry Alerts, Purchase & Sales' },
+              { name: 'Deepak Joshi', role: 'Lab Technician', perms: 'Test Booking, Sample Status & Lab Report Upload' },
+            ].map((s) => (
+              <div key={s.name} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-slate-900">{s.name}</div>
+                  <div className="text-[11px] text-slate-500">{s.perms}</div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium self-start sm:self-center shrink-0">
+                  {s.role}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

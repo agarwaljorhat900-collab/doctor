@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { hasPermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { normalizeIndianPhone } from '../config/istTime.js';
 import {
   isWithinRetentionDays,
   pruneOlderThanRetention,
@@ -18,6 +19,10 @@ import {
 } from '../services/notifications.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { ensurePatientRecord } from './patients.js';
+import {
+  enqueueApprovedAppointment,
+  removeQueueEntryForAppointment,
+} from './walkinQueue.js';
 
 export const appointmentsRouter = Router();
 
@@ -284,6 +289,17 @@ export function getDispatchLogsSnapshot(): DispatchRecord[] {
   return dispatchLogs;
 }
 
+export function markAppointmentCompletedById(appointmentId: string): void {
+  const apt = appointments.find((a) => a.id === appointmentId);
+  if (!apt || apt.status === 'completed') return;
+  apt.status = 'completed';
+  apt.updatedAt = new Date().toISOString();
+  for (const n of doctorNotifications) {
+    if (n.appointmentId === apt.id) n.isRead = true;
+  }
+  persistAppointments();
+}
+
 export function createExternalAppointment(params: {
   patientName: string;
   patientPhone: string;
@@ -301,8 +317,8 @@ export function createExternalAppointment(params: {
   const appointment: CrmAppointment = {
     id: crypto.randomUUID(),
     bookingId,
-    patientName: params.patientName,
-    patientPhone: params.patientPhone,
+    patientName: params.patientName.trim(),
+    patientPhone: normalizeIndianPhone(params.patientPhone),
     patientEmail: params.patientEmail || undefined,
     specialty: params.specialty,
     appointmentDate: params.appointmentDate,
@@ -554,6 +570,14 @@ appointmentsRouter.post('/:id/approve', async (req: AuthenticatedRequest, res) =
   dispatchLogs.unshift(...dispatches);
   persistAppointments();
 
+  const queueEntry = enqueueApprovedAppointment({
+    appointmentId: apt.id,
+    patientName: apt.patientName,
+    patientPhone: apt.patientPhone,
+    specialty: apt.specialty,
+    visitReason: apt.notes || `${apt.specialty} (${apt.bookingId})`,
+  });
+
   recordActivity({
     userId: req.user.id,
     actorName: req.user.fullName,
@@ -566,8 +590,9 @@ appointmentsRouter.post('/:id/approve', async (req: AuthenticatedRequest, res) =
 
   res.json({
     appointment: apt,
+    queueEntry,
     dispatches,
-    message: `Approved ${apt.bookingId}. WhatsApp, SMS, and Email confirmations sent.`,
+    message: `Approved ${apt.bookingId}. Added to Walk-In Queue (${queueEntry.tokenCode}) & sent confirmations.`,
   });
 });
 
@@ -610,6 +635,7 @@ appointmentsRouter.post('/:id/reject', async (req: AuthenticatedRequest, res) =>
     reason
   );
   dispatchLogs.unshift(...dispatches);
+  removeQueueEntryForAppointment(apt.id, apt.patientPhone);
   persistAppointments();
 
   recordActivity({
@@ -772,6 +798,7 @@ appointmentsRouter.post('/:id/cancel', async (req: AuthenticatedRequest, res) =>
     reason
   );
   dispatchLogs.unshift(...dispatches);
+  removeQueueEntryForAppointment(apt.id, apt.patientPhone);
   persistAppointments();
 
   recordActivity({

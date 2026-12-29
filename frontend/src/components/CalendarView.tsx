@@ -11,12 +11,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { formatDateIST, formatTime12h, normalizeIndianPhone } from '../lib/istTime';
 import type { AuthUser } from '../types/clinic';
 
 type ViewMode = 'month' | 'week' | 'day';
 type AppointmentStatus =
   | 'pending_approval'
   | 'approved'
+  | 'completed'
   | 'rejected'
   | 'rescheduled'
   | 'cancelled';
@@ -25,6 +27,7 @@ interface CalendarAppointment {
   id: string;
   bookingId: string;
   patientName: string;
+  patientPhone?: string;
   specialty: string;
   appointmentDate: string; // YYYY-MM-DD
   startTime: string; // HH:mm
@@ -47,10 +50,11 @@ interface CalendarViewProps {
 }
 
 const COLOR_CODES: Record<AppointmentStatus, string> = {
-  approved: 'bg-emerald-100 text-emerald-900 border-emerald-300',
-  pending_approval: 'bg-amber-100 text-amber-900 border-amber-300',
-  rescheduled: 'bg-sky-100 text-sky-900 border-sky-300',
-  rejected: 'bg-rose-100 text-rose-800 border-rose-300',
+  approved: 'bg-blue-50 text-blue-900 border-blue-200',
+  pending_approval: 'bg-amber-50 text-amber-900 border-amber-200',
+  rescheduled: 'bg-sky-50 text-sky-900 border-sky-200',
+  completed: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  rejected: 'bg-rose-50 text-rose-800 border-rose-200',
   cancelled: 'bg-slate-100 text-slate-500 border-slate-300 line-through',
 };
 
@@ -129,10 +133,46 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
           startTime: finalTime,
         }),
       });
-      setFeedback(`Moved ${apt.bookingId} (${apt.patientName}) → ${targetDate} at ${finalTime}. ${res.message}`);
+      setFeedback(`Moved ${apt.bookingId} (${apt.patientName}) → ${formatDateIST(targetDate)} at ${formatTime12h(finalTime)} IST. ${res.message}`);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Double booking or holiday conflict prevented.');
+    }
+  };
+
+  const handleApproveAndQueue = async (apt: CalendarAppointment) => {
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>(`/appointments/${apt.id}/approve`, {
+        method: 'POST',
+        token,
+      });
+      setFeedback(res.message);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not approve appointment.');
+    }
+  };
+
+  const handleSendToWalkin = async (apt: CalendarAppointment) => {
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>('/walkin-queue', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          patientName: apt.patientName,
+          patientPhone: apt.patientPhone || '+91 0000000000',
+          specialty: apt.specialty,
+          visitReason: `${apt.specialty} (${apt.bookingId})`,
+          priority: 'normal',
+        }),
+      });
+      setFeedback(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add to walk-in queue.');
     }
   };
 
@@ -440,7 +480,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
         <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
           <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-900">
-              Daily Schedule — {activeDayStr}
+              Daily Schedule — {formatDateIST(activeDayStr)} (IST)
             </span>
             {blocks.find((b) => b.date === activeDayStr) && (
               <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-rose-100 text-rose-800">
@@ -460,21 +500,42 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
                   onDrop={() => handleDropOnSlot(activeDayStr, slot)}
                   className="px-5 py-3 flex items-center gap-4 hover:bg-slate-50/60"
                 >
-                  <span className="font-mono-code text-xs text-slate-500 w-16 shrink-0">
-                    {slot}
+                  <span className="font-mono-code text-xs text-slate-500 w-24 shrink-0">
+                    {formatTime12h(slot)}
                   </span>
                   {apt ? (
                     <div
                       draggable={canManage}
                       onDragStart={() => setDraggingId(apt.id)}
-                      className={`flex-1 px-3 py-2 rounded-xl border text-xs font-medium flex items-center justify-between cursor-grab ${
+                      className={`flex-1 px-3 py-2 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-2 cursor-grab ${
                         COLOR_CODES[apt.status]
                       }`}
                     >
                       <span>
-                        {apt.bookingId} · <strong>{apt.patientName}</strong> ({apt.specialty})
+                        {apt.bookingId} · <strong>{apt.patientName}</strong>
+                        {apt.patientPhone ? ` (${normalizeIndianPhone(apt.patientPhone)})` : ''} · {apt.specialty}
                       </span>
-                      <span className="capitalize">{apt.status.replace('_', ' ')}</span>
+                      <div className="flex items-center gap-2">
+                        {canManage && apt.status === 'pending_approval' && (
+                          <button
+                            type="button"
+                            onClick={() => handleApproveAndQueue(apt)}
+                            className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-medium cursor-pointer"
+                          >
+                            Approve &amp; Queue
+                          </button>
+                        )}
+                        {canManage && (apt.status === 'approved' || apt.status === 'rescheduled') && (
+                          <button
+                            type="button"
+                            onClick={() => handleSendToWalkin(apt)}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 text-[11px] font-medium cursor-pointer"
+                          >
+                            Send to Walk-In
+                          </button>
+                        )}
+                        <span className="capitalize">{apt.status.replace('_', ' ')}</span>
+                      </div>
                     </div>
                   ) : (
                     <span className="text-xs text-slate-400">Available slot (drop here to move)</span>

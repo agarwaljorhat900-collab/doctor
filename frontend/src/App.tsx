@@ -1,9 +1,11 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { CommandPalette } from './components/CommandPalette';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { DashboardSkeleton } from './components/UiPrimitives';
 import { apiFetch, checkApiHealth } from './lib/api';
 import type { AppLanguage } from './lib/indiaSupport';
-import type { AuthUser, Clinic, NavSectionId, SpecialtyId } from './types/clinic';
+import type { AuthUser, Clinic, NavSectionId } from './types/clinic';
 
 // Route-level code splitting for fast initial load across mobile & desktop
 const LandingPage = lazy(() =>
@@ -50,6 +52,12 @@ const EnquiriesView = lazy(() =>
 const PrescriptionsView = lazy(() =>
   import('./components/PrescriptionsView').then((m) => ({ default: m.PrescriptionsView }))
 );
+const PharmacyView = lazy(() =>
+  import('./components/PharmacyView').then((m) => ({ default: m.PharmacyView }))
+);
+const LaboratoryView = lazy(() =>
+  import('./components/LaboratoryView').then((m) => ({ default: m.LaboratoryView }))
+);
 const BillingView = lazy(() =>
   import('./components/BillingView').then((m) => ({ default: m.BillingView }))
 );
@@ -86,11 +94,7 @@ interface SessionState {
   token: string;
 }
 
-const ViewLoader = () => (
-  <div className="min-h-[40vh] flex items-center justify-center text-xs text-slate-500">
-    Loading workspace...
-  </div>
-);
+const ViewLoader = () => <DashboardSkeleton />;
 
 export function App() {
   const [session, setSession] = useState<SessionState | null>(null);
@@ -205,27 +209,31 @@ export function App() {
   if (!session) {
     if (showPatientPortal) {
       return (
-        <Suspense fallback={<ViewLoader />}>
-          <PatientPortalView onBackToWebsite={() => setShowPatientPortal(false)} />
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={<ViewLoader />}>
+            <PatientPortalView onBackToWebsite={() => setShowPatientPortal(false)} />
+          </Suspense>
+        </ErrorBoundary>
       );
     }
     if (showStaffAuth) {
       return (
-        <Suspense fallback={<ViewLoader />}>
-          <AuthOnboarding
-            onAuthenticated={(auth) => {
-              setSession(auth);
-              setShowStaffAuth(false);
-              if (auth.user.role === 'receptionist') setActiveSection('reception_desk');
-              else if (auth.user.role === 'admin') setActiveSection('admin_console');
-              else if (auth.user.role === 'doctor') setActiveSection('doctor_portal');
-              else if (auth.user.role === 'assistant') setActiveSection('schedule');
-              else setActiveSection('overview');
-            }}
-            onBackToWebsite={() => setShowStaffAuth(false)}
-          />
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={<ViewLoader />}>
+            <AuthOnboarding
+              onAuthenticated={(auth) => {
+                setSession(auth);
+                setShowStaffAuth(false);
+                if (auth.user.role === 'receptionist') setActiveSection('reception_desk');
+                else if (auth.user.role === 'admin') setActiveSection('admin_console');
+                else if (auth.user.role === 'doctor') setActiveSection('overview');
+                else if (auth.user.role === 'assistant') setActiveSection('schedule');
+                else setActiveSection('overview');
+              }}
+              onBackToWebsite={() => setShowStaffAuth(false)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       );
     }
     return (
@@ -237,12 +245,6 @@ export function App() {
       </Suspense>
     );
   }
-
-  const handleChangeSpecialty = (specialty: SpecialtyId) => {
-    setSession((prev) =>
-      prev ? { ...prev, clinic: { ...prev.clinic, specialty } } : prev
-    );
-  };
 
   const handleSignOut = async () => {
     try {
@@ -264,7 +266,6 @@ export function App() {
         user={session.user}
         activeSection={activeSection}
         onNavigate={setActiveSection}
-        onChangeSpecialty={handleChangeSpecialty}
         onOpenCommandPalette={() => setCommandOpen(true)}
         onSignOut={handleSignOut}
         apiOnline={apiOnline}
@@ -274,11 +275,13 @@ export function App() {
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
       >
-        <Suspense fallback={<ViewLoader />}>
+        <ErrorBoundary>
+          <Suspense fallback={<ViewLoader />}>
           {activeSection === 'overview' ? (
             <DashboardView
               clinic={session.clinic}
               user={session.user}
+              token={session.token}
               onNavigate={setActiveSection}
             />
           ) : activeSection === 'doctor_portal' ? (
@@ -294,7 +297,11 @@ export function App() {
           ) : activeSection === 'doctor_profile' ? (
             <DoctorProfileView user={session.user} token={session.token} />
           ) : activeSection === 'patients' ? (
-            <PatientsView user={session.user} token={session.token} />
+            <PatientsView
+              user={session.user}
+              token={session.token}
+              specialty={session.clinic.specialty}
+            />
           ) : activeSection === 'schedule' ? (
             <AppointmentsView user={session.user} token={session.token} />
           ) : activeSection === 'calendar' ? (
@@ -304,7 +311,15 @@ export function App() {
           ) : activeSection === 'enquiries' ? (
             <EnquiriesView token={session.token} />
           ) : activeSection === 'prescriptions' ? (
-            <PrescriptionsView user={session.user} token={session.token} />
+            <PrescriptionsView
+              user={session.user}
+              token={session.token}
+              specialty={session.clinic.specialty}
+            />
+          ) : activeSection === 'pharmacy' ? (
+            <PharmacyView token={session.token} />
+          ) : activeSection === 'laboratory' ? (
+            <LaboratoryView token={session.token} />
           ) : activeSection === 'billing' ? (
             <BillingView user={session.user} token={session.token} />
           ) : activeSection === 'reports' ? (
@@ -336,7 +351,8 @@ export function App() {
               onTimeoutChange={setSessionTimeoutMinutes}
             />
           )}
-        </Suspense>
+          </Suspense>
+        </ErrorBoundary>
       </AppShell>
 
       <CommandPalette

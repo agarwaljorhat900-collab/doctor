@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { AuthUser } from '../types/clinic';
+import type { AuthUser, SpecialtyId } from '../types/clinic';
 
 interface MedicineItem {
   id: string;
@@ -72,6 +72,7 @@ interface PrescriptionRecord {
 interface PrescriptionsViewProps {
   user: AuthUser;
   token: string;
+  specialty?: SpecialtyId;
 }
 
 function describeDosage(dosage: string): string {
@@ -84,7 +85,11 @@ function describeDosage(dosage: string): string {
   return clean;
 }
 
-export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, token }) => {
+export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
+  user,
+  token,
+  specialty = 'dentist',
+}) => {
   const [formulary, setFormulary] = useState<MedicineItem[]>([]);
   const [templates, setTemplates] = useState<RxTemplate[]>([]);
   const [history, setHistory] = useState<PrescriptionRecord[]>([]);
@@ -95,10 +100,10 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
   const [favOnly, setFavOnly] = useState(false);
 
   // Builder state
-  const [patientName, setPatientName] = useState('Ananya Sharma');
-  const [patientPhone, setPatientPhone] = useState('+91 7002916522');
-  const [patientEmail, setPatientEmail] = useState('agarwaljorhat.900@gmail.com');
-  const [patientAgeSex, setPatientAgeSex] = useState('32F');
+  const [patientName, setPatientName] = useState('');
+  const [patientPhone, setPatientPhone] = useState('');
+  const [patientEmail, setPatientEmail] = useState('');
+  const [patientAgeSex, setPatientAgeSex] = useState('');
   const [vitals, setVitals] = useState({
     bp: '118/76 mmHg',
     pulse: '74 bpm',
@@ -130,7 +135,9 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
     try {
       const [formRes, rxRes] = await Promise.all([
         apiFetch<{ medicines: MedicineItem[]; templates: RxTemplate[] }>(
-          `/prescriptions/formulary?q=${encodeURIComponent(medSearch)}&favourites=${favOnly}`,
+          `/prescriptions/formulary?q=${encodeURIComponent(
+            medSearch
+          )}&favourites=${favOnly}&specialty=${encodeURIComponent(specialty)}`,
           { token }
         ),
         apiFetch<{ prescriptions: PrescriptionRecord[] }>('/prescriptions', { token }),
@@ -141,7 +148,7 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load prescriptions.');
     }
-  }, [token, medSearch, favOnly]);
+  }, [token, medSearch, favOnly, specialty]);
 
   useEffect(() => {
     loadData();
@@ -312,12 +319,19 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
 
   const downloadPdf = (rx: PrescriptionRecord) => {
     const doc = new jsPDF();
-    doc.setFontSize(18);
-    doc.text('Aurelia Health & Medical Centre', 14, 18);
+    // Clinic Logo Badge
+    doc.setFillColor(15, 23, 42);
+    doc.roundedRect(14, 12, 12, 12, 2, 2, 'F');
+    doc.setTextColor(255, 255, 255);
     doc.setFontSize(10);
-    doc.text(`${rx.doctorName} | ${rx.doctorQualification}`, 14, 25);
-    doc.text(rx.clinicAddress, 14, 30);
-    doc.line(14, 34, 196, 34);
+    doc.text('Rx', 17.5, 20);
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(17);
+    doc.text('Aurelia Health & Dental Studio', 30, 18);
+    doc.setFontSize(10);
+    doc.text(`${rx.doctorName} | ${rx.doctorQualification}`, 30, 24);
+    doc.text(rx.clinicAddress, 14, 31);
+    doc.line(14, 35, 196, 35);
 
     doc.setFontSize(11);
     doc.text(`Rx #: ${rx.rxNumber}`, 14, 42);
@@ -357,8 +371,14 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
     }
     if (rx.followUpDate) {
       doc.text(`Follow-up Date: ${rx.followUpDate}`, 14, y + 4);
+      y += 12;
     }
 
+    // Doctor Signature block
+    const sigY = Math.max(y + 12, 250);
+    doc.line(135, sigY, 195, sigY);
+    doc.setFontSize(10);
+    doc.text(`Dr. Signature — ${rx.doctorName}`, 135, sigY + 6, { maxWidth: 62 });
     doc.save(`${rx.rxNumber}_${rx.patientName.replace(/\s+/g, '_')}.pdf`);
   };
 

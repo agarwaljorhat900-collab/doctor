@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requirePermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { getMonthPrefixIST, getTodayIST, normalizeIndianPhone } from '../config/istTime.js';
 import {
   pruneOlderThanRetention,
   readLocalStore,
@@ -12,7 +13,7 @@ import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const billingRouter = Router();
 
-export type PaymentMethod = 'upi' | 'cash' | 'card' | 'net_banking';
+export type PaymentMethod = 'upi' | 'cash' | 'card' | 'net_banking' | 'insurance';
 
 export interface InvoiceItem {
   description: string;
@@ -76,8 +77,8 @@ function persistBilling() {
 }
 
 function computeRevenueSummary() {
-  const todayStr = new Date().toISOString().split('T')[0];
-  const monthPrefix = todayStr.slice(0, 7);
+  const todayStr = getTodayIST();
+  const monthPrefix = getMonthPrefixIST();
 
   const dailyCollection = transactions
     .filter((t) => t.txType === 'payment' && t.createdAt.startsWith(todayStr))
@@ -100,6 +101,7 @@ function computeRevenueSummary() {
     cash: 0,
     card: 0,
     net_banking: 0,
+    insurance: 0,
   };
   for (const t of transactions) {
     if (t.txType === 'payment') byMethod[t.method] += t.amount;
@@ -120,7 +122,7 @@ export function createWalkinVisitBill(params: {
   visitReason: string;
   amount?: number;
 }): InvoiceRecord {
-  const unitPrice = params.amount ?? 600;
+  const unitPrice = params.amount && params.amount > 0 ? params.amount : 600;
   const gstRate = 5;
   const gstAmount = Number(((unitPrice * gstRate) / 100).toFixed(2));
   const totalAmount = Number((unitPrice + gstAmount).toFixed(2));
@@ -128,8 +130,8 @@ export function createWalkinVisitBill(params: {
   const created: InvoiceRecord = {
     id: crypto.randomUUID(),
     invoiceNumber,
-    patientName: params.patientName,
-    patientPhone: params.patientPhone,
+    patientName: params.patientName.trim(),
+    patientPhone: normalizeIndianPhone(params.patientPhone),
     gstin: '29AABCA1234F1Z5',
     items: [
       {
@@ -163,7 +165,7 @@ export function getBillingSnapshot() {
 }
 
 export function getTodaysPatientsLog() {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayIST();
   const paidTodayTxByInvoice = new Map<string, PaymentTransaction>();
   for (const tx of transactions) {
     if (tx.txType === 'payment' && tx.createdAt.startsWith(todayStr)) {
@@ -209,7 +211,7 @@ billingRouter.get('/today-patients', requirePermission('billing:read'), (_req, r
   const patients = getTodaysPatientsLog();
   const totalCollected = patients.reduce((sum, p) => sum + p.paidAmount, 0);
   res.json({
-    date: new Date().toISOString().split('T')[0],
+    date: getTodayIST(),
     count: patients.length,
     totalCollected,
     patients,
@@ -231,7 +233,7 @@ const createInvoiceSchema = z.object({
     .min(1),
   discountAmount: z.coerce.number().min(0).default(0),
   gstRate: z.coerce.number().min(0).max(28).default(5),
-  paymentMethod: z.enum(['upi', 'cash', 'card', 'net_banking']).optional(),
+  paymentMethod: z.enum(['upi', 'cash', 'card', 'net_banking', 'insurance']).optional(),
   markPaid: z.boolean().default(false),
 });
 
@@ -318,7 +320,7 @@ billingRouter.post('/invoices/:id/pay', requirePermission('billing:manage'), (re
   }
 
   const schema = z.object({
-    method: z.enum(['upi', 'cash', 'card', 'net_banking']),
+    method: z.enum(['upi', 'cash', 'card', 'net_banking', 'insurance']),
     amount: z.coerce.number().positive(),
     referenceNo: z.string().optional(),
   });

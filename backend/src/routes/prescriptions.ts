@@ -19,11 +19,13 @@ export interface MedicineItem {
   defaultDuration: string;
   timing: string;
   isFavourite: boolean;
+  specialties: string[];
 }
 
 export interface RxTemplate {
   id: string;
   name: string;
+  specialties: string[];
   diagnosis: string;
   advice: string;
   labTests: string[];
@@ -78,6 +80,7 @@ const formulary: MedicineItem[] = [
     defaultDuration: '3 days',
     timing: 'After food',
     isFavourite: true,
+    specialties: ['general_physician', 'dentist', 'pediatrician', 'physiotherapist'],
   },
   {
     id: 'med-2',
@@ -89,6 +92,7 @@ const formulary: MedicineItem[] = [
     defaultDuration: '5 days',
     timing: 'After food',
     isFavourite: true,
+    specialties: ['dentist', 'general_physician'],
   },
   {
     id: 'med-3',
@@ -100,6 +104,7 @@ const formulary: MedicineItem[] = [
     defaultDuration: '7 days',
     timing: 'Before breakfast',
     isFavourite: true,
+    specialties: ['general_physician', 'dentist', 'physiotherapist'],
   },
   {
     id: 'med-4',
@@ -111,6 +116,7 @@ const formulary: MedicineItem[] = [
     defaultDuration: '10 days',
     timing: 'At bedtime',
     isFavourite: false,
+    specialties: ['general_physician', 'pediatrician', 'dermatologist'],
   },
   {
     id: 'med-5',
@@ -122,6 +128,7 @@ const formulary: MedicineItem[] = [
     defaultDuration: '30 days',
     timing: 'After breakfast',
     isFavourite: true,
+    specialties: ['general_physician'],
   },
   {
     id: 'med-6',
@@ -133,13 +140,111 @@ const formulary: MedicineItem[] = [
     defaultDuration: '30 days',
     timing: 'Empty stomach',
     isFavourite: false,
+    specialties: ['general_physician'],
+  },
+  {
+    id: 'med-7',
+    brandName: 'Ketorol DT',
+    genericName: 'Ketorolac Tromethamine',
+    strength: '10 mg',
+    form: 'Dispersible Tablet',
+    defaultDosage: '1-0-1',
+    defaultDuration: '3 days',
+    timing: 'After food (SOS pain)',
+    isFavourite: true,
+    specialties: ['dentist'],
+  },
+  {
+    id: 'med-8',
+    brandName: 'Hexidine Mouthwash',
+    genericName: 'Chlorhexidine Gluconate',
+    strength: '0.2% w/v',
+    form: 'Oral Rinse',
+    defaultDosage: '10 ml 2x/day',
+    defaultDuration: '7 days',
+    timing: 'After brushing',
+    isFavourite: true,
+    specialties: ['dentist'],
+  },
+  {
+    id: 'med-9',
+    brandName: 'Zerodol-SP',
+    genericName: 'Aceclofenac + Paracetamol + Serratiopeptidase',
+    strength: '100/325/15 mg',
+    form: 'Tablet',
+    defaultDosage: '1-0-1',
+    defaultDuration: '5 days',
+    timing: 'After food',
+    isFavourite: true,
+    specialties: ['dentist', 'physiotherapist'],
+  },
+  {
+    id: 'med-10',
+    brandName: 'Cetaphil Moisturizing Cream',
+    genericName: 'Emollient Barrier Cream',
+    strength: 'Topical',
+    form: 'Cream',
+    defaultDosage: 'Apply 2x/day',
+    defaultDuration: '30 days',
+    timing: 'Morning & night',
+    isFavourite: true,
+    specialties: ['dermatologist'],
   },
 ];
 
 const rxTemplates: RxTemplate[] = [
   {
+    id: 'tpl-dental-rct',
+    name: 'Post-RCT Pain & Infection',
+    specialties: ['dentist'],
+    diagnosis: 'Symptomatic Irreversible Pulpitis / Post-Endodontic Care',
+    advice: 'Avoid chewing on treated side for 48 hours. Complete full antibiotic course.',
+    labTests: ['IOPA Digital X-Ray'],
+    medicines: [
+      {
+        brandName: 'Augmentin 625 Duo',
+        genericName: 'Amoxicillin + Clavulanate 625 mg',
+        dosage: '1-0-1',
+        duration: '5 days',
+        timing: 'After food',
+      },
+      {
+        brandName: 'Ketorol DT',
+        genericName: 'Ketorolac Tromethamine 10 mg',
+        dosage: '1-0-1',
+        duration: '3 days',
+        timing: 'After food (SOS pain)',
+      },
+      {
+        brandName: 'Pan-D',
+        genericName: 'Pantoprazole + Domperidone',
+        dosage: '1-0-0',
+        duration: '5 days',
+        timing: 'Before breakfast',
+      },
+    ],
+  },
+  {
+    id: 'tpl-dental-gum',
+    name: 'Gingivitis & Ultrasonic Scaling Care',
+    specialties: ['dentist'],
+    diagnosis: 'Chronic Marginal Gingivitis / Calculus',
+    advice: 'Warm saline rinse twice daily. Use soft-bristle brush and floss nightly.',
+    labTests: ['OPG Full Mouth Scan'],
+    medicines: [
+      {
+        brandName: 'Hexidine Mouthwash',
+        genericName: 'Chlorhexidine Gluconate 0.2%',
+        dosage: '10 ml 2x/day',
+        duration: '7 days',
+        timing: 'After brushing',
+      },
+    ],
+  },
+  {
     id: 'tpl-viral',
     name: 'Acute Viral Fever & URI',
+    specialties: ['general_physician', 'pediatrician'],
     diagnosis: 'Acute Upper Respiratory Tract Infection / Viral Pyrexia',
     advice: 'Hydrate well (2.5L/day), warm saline gargles twice daily, monitor temperature every 6 hours.',
     labTests: ['CBC with ESR', 'CRP (Quantitative)'],
@@ -163,6 +268,7 @@ const rxTemplates: RxTemplate[] = [
   {
     id: 'tpl-gastritis',
     name: 'Acid Peptic / Gastritis',
+    specialties: ['general_physician'],
     diagnosis: 'Acute Gastritis / GERD',
     advice: 'Avoid spicy/fried food, caffeine, and late dinners. Sleep with head elevated 15°.',
     labTests: ['H. Pylori Stool Antigen', 'LFT'],
@@ -176,9 +282,30 @@ const rxTemplates: RxTemplate[] = [
       },
     ],
   },
+  {
+    id: 'tpl-physio-pain',
+    name: 'Musculoskeletal Strain & Rehab',
+    specialties: ['physiotherapist'],
+    diagnosis: 'Acute Myofascial Strain / Mechanical Low Back Pain',
+    advice: 'Apply ice pack 15 min 2x/day for 48h, then gentle core & ROM stretches.',
+    labTests: ['Lumbar Spine X-Ray'],
+    medicines: [
+      {
+        brandName: 'Zerodol-SP',
+        genericName: 'Aceclofenac + Paracetamol + Serratiopeptidase',
+        dosage: '1-0-1',
+        duration: '5 days',
+        timing: 'After food',
+      },
+    ],
+  },
 ];
 
 const prescriptions: PrescriptionRecord[] = [];
+
+export function getPrescriptionsSnapshot(): PrescriptionRecord[] {
+  return prescriptions;
+}
 
 prescriptionsRouter.use(requireAuth);
 
@@ -282,7 +409,11 @@ prescriptionsRouter.post('/ai-suggest', (req, res) => {
 prescriptionsRouter.get('/formulary', (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
   const favOnly = req.query.favourites === 'true';
+  const specialty = String(req.query.specialty || '').trim();
+  const isMulti = !specialty || specialty === 'hospital_multispecialty';
+
   const filtered = formulary.filter((m) => {
+    if (!isMulti && !m.specialties.includes(specialty)) return false;
     if (favOnly && !m.isFavourite) return false;
     if (!q) return true;
     return (
@@ -290,7 +421,11 @@ prescriptionsRouter.get('/formulary', (req, res) => {
       m.genericName.toLowerCase().includes(q)
     );
   });
-  res.json({ medicines: filtered, templates: rxTemplates });
+  const filteredTemplates = isMulti
+    ? rxTemplates
+    : rxTemplates.filter((t) => t.specialties.includes(specialty));
+
+  res.json({ medicines: filtered, templates: filteredTemplates });
 });
 
 prescriptionsRouter.patch('/formulary/:id/favourite', (req, res) => {

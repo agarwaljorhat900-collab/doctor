@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requirePermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { normalizeIndianPhone, phoneLast10 } from '../config/istTime.js';
 import {
   pruneOlderThanRetention,
   readLocalStore,
@@ -277,6 +278,58 @@ const _legacySeedUnused: PatientRecord[] = [
   },
 ];
 
+function generateUniqueMrn(): string {
+  let maxNum = 1000;
+  for (const p of patients) {
+    const m = /^MRN-(\d+)$/.exec(p.mrn);
+    if (m) {
+      const n = Number(m[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `MRN-${maxNum + 1}`;
+}
+
+export function updatePatientBasicProfile(
+  patientId: string,
+  updates: {
+    fullName: string;
+    phone: string;
+    email?: string;
+    address?: string;
+    emergencyContactName?: string;
+    emergencyContactPhone?: string;
+  }
+): PatientRecord | null {
+  const target = patients.find((p) => p.id === patientId);
+  if (!target) return null;
+  target.fullName = updates.fullName.trim();
+  target.phone = normalizeIndianPhone(updates.phone);
+  if (updates.email !== undefined) target.email = updates.email;
+  if (updates.address !== undefined) target.address = updates.address;
+  if (updates.emergencyContactName !== undefined) {
+    target.emergencyContact.name = updates.emergencyContactName;
+  }
+  if (updates.emergencyContactPhone !== undefined) {
+    target.emergencyContact.phone = normalizeIndianPhone(updates.emergencyContactPhone);
+  }
+  target.updatedAt = new Date().toISOString();
+  persistPatients();
+  return target;
+}
+
+export function findPatientByIdentifier(identifier: string): PatientRecord | undefined {
+  const raw = identifier.trim().toLowerCase();
+  const digits = phoneLast10(raw);
+  return patients.find(
+    (p) =>
+      p.id.toLowerCase() === raw ||
+      p.mrn.toLowerCase() === raw ||
+      (p.email && p.email.toLowerCase() === raw) ||
+      (digits.length >= 10 && phoneLast10(p.phone) === digits)
+  );
+}
+
 export function ensurePatientRecord(params: {
   fullName: string;
   phone: string;
@@ -286,17 +339,21 @@ export function ensurePatientRecord(params: {
   visitReason?: string;
   source?: string;
 }): PatientRecord {
-  const normalizedPhone = params.phone.replace(/\D/g, '').slice(-10);
+  const normalizedPhone = phoneLast10(params.phone);
+  const formattedPhone = normalizeIndianPhone(params.phone);
+  const targetName = params.fullName.trim().toLowerCase();
   const existing = patients.find(
     (p) =>
-      (normalizedPhone && p.phone.replace(/\D/g, '').slice(-10) === normalizedPhone) ||
-      p.fullName.toLowerCase() === params.fullName.trim().toLowerCase()
+      p.fullName.trim().toLowerCase() === targetName &&
+      (!normalizedPhone || phoneLast10(p.phone) === normalizedPhone)
   );
   const now = new Date().toISOString();
   if (existing) {
     existing.updatedAt = now;
+    existing.phone = formattedPhone;
     if (params.email && !existing.email) existing.email = params.email;
     if (params.visitReason) {
+      existing.notes = params.visitReason;
       existing.timeline.unshift({
         id: crypto.randomUUID(),
         eventType: 'visit',
@@ -311,7 +368,7 @@ export function ensurePatientRecord(params: {
     return existing;
   }
 
-  const mrn = `MRN-${1001 + patients.length}`;
+  const mrn = generateUniqueMrn();
   const created: PatientRecord = {
     id: crypto.randomUUID(),
     mrn,
@@ -319,7 +376,7 @@ export function ensurePatientRecord(params: {
     age: params.age ?? 30,
     gender: params.gender ?? 'Female',
     dob: '1996-01-01',
-    phone: params.phone,
+    phone: formattedPhone,
     email: params.email || '',
     address: '',
     occupation: '',
@@ -395,11 +452,13 @@ patientsRouter.post('/', requirePermission('patients:write'), (req: Authenticate
   }
 
   const now = new Date().toISOString();
-  const mrn = `MRN-${1001 + patients.length}`;
+  const mrn = generateUniqueMrn();
   const created: PatientRecord = {
     id: crypto.randomUUID(),
     mrn,
     ...parsed.data,
+    fullName: parsed.data.fullName.trim(),
+    phone: normalizeIndianPhone(parsed.data.phone),
     previousVisits: [],
     uploadedReports: [],
     timeline: [
@@ -407,8 +466,8 @@ patientsRouter.post('/', requirePermission('patients:write'), (req: Authenticate
         id: crypto.randomUUID(),
         eventType: 'registration',
         title: 'Patient Profile Created',
-        description: `Registered ${parsed.data.fullName} (${mrn})${
-          parsed.data.abhaId ? ` · ABHA: ${parsed.data.abhaId}` : ''
+        description: `Registered ${parsed.data.fullName.trim()} (${mrn})${
+          parsed.data.medicalHistory ? ` · Problem: ${parsed.data.medicalHistory}` : ''
         }`,
         actorName: req.user!.fullName,
         actorRole: req.user!.role,

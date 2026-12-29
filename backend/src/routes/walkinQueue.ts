@@ -4,12 +4,19 @@ import { z } from 'zod';
 import { requirePermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
 import {
+  getTodayIST,
+  normalizeIndianPhone,
+  phoneLast10,
+} from '../config/istTime.js';
+import {
   pruneOlderThanRetention,
   readLocalStore,
   writeLocalStore,
 } from '../config/localStore.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
+import { markAppointmentCompletedById } from './appointments.js';
 import { createWalkinVisitBill, type InvoiceRecord } from './billing.js';
+import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { ensurePatientRecord } from './patients.js';
 
 export const walkinQueueRouter = Router();
@@ -18,6 +25,7 @@ export type WalkinStatus = 'waiting' | 'with_doctor' | 'completed' | 'cancelled'
 
 export interface WalkinEntry {
   id: string;
+  appointmentId?: string;
   queueDate: string;
   tokenNumber: number;
   tokenCode: string;
@@ -33,7 +41,7 @@ export interface WalkinEntry {
 }
 
 const AVG_CONSULT_MINUTES = 15;
-const todayStr = () => new Date().toISOString().split('T')[0];
+const todayStr = () => getTodayIST();
 
 interface WalkinStoreData {
   nextTokenCounter: number;
@@ -84,6 +92,59 @@ let queue: WalkinEntry[] = pruneOlderThanRetention(storedQueue.queue, (q) => q.c
 function persistQueue() {
   queue = pruneOlderThanRetention(queue, (q) => q.checkedInAt);
   writeLocalStore<WalkinStoreData>('walkin_queue', { nextTokenCounter, queue });
+}
+
+export function enqueueApprovedAppointment(params: {
+  appointmentId?: string;
+  patientName: string;
+  patientPhone: string;
+  specialty: string;
+  visitReason: string;
+}): WalkinEntry {
+  const targetPhone10 = phoneLast10(params.patientPhone);
+  const existing = queue.find(
+    (q) =>
+      ((params.appointmentId && q.appointmentId === params.appointmentId) ||
+        (q.patientName.toLowerCase() === params.patientName.trim().toLowerCase() &&
+          phoneLast10(q.patientPhone) === targetPhone10)) &&
+      (q.status === 'waiting' || q.status === 'with_doctor')
+  );
+  if (existing) return existing;
+
+  const tokenNumber = nextTokenCounter++;
+  const tokenCode = `T-${String(tokenNumber).padStart(3, '0')}`;
+  const entry: WalkinEntry = {
+    id: crypto.randomUUID(),
+    appointmentId: params.appointmentId,
+    queueDate: todayStr(),
+    tokenNumber,
+    tokenCode,
+    patientName: params.patientName.trim(),
+    patientPhone: normalizeIndianPhone(params.patientPhone),
+    specialty: params.specialty,
+    visitReason: params.visitReason || 'Approved Appointment Visit',
+    priority: 'normal',
+    status: 'waiting',
+    checkedInAt: new Date().toISOString(),
+    calledAt: null,
+    completedAt: null,
+  };
+  queue.push(entry);
+  persistQueue();
+  return entry;
+}
+
+export function removeQueueEntryForAppointment(appointmentId: string, patientPhone?: string): void {
+  const p10 = patientPhone ? phoneLast10(patientPhone) : '';
+  const before = queue.length;
+  queue = queue.filter(
+    (q) =>
+      q.appointmentId !== appointmentId &&
+      !(p10 && phoneLast10(q.patientPhone) === p10 && q.status === 'waiting')
+  );
+  if (queue.length !== before) {
+    persistQueue();
+  }
 }
 
 function computeQueueSnapshot() {
@@ -167,6 +228,8 @@ walkinQueueRouter.post(
       tokenNumber,
       tokenCode,
       ...parsed.data,
+      patientName: parsed.data.patientName.trim(),
+      patientPhone: normalizeIndianPhone(parsed.data.patientPhone),
       status: 'waiting',
       checkedInAt: new Date().toISOString(),
       calledAt: null,
@@ -225,10 +288,12 @@ walkinQueueRouter.patch(
     if (parsed.data.status === 'with_doctor') item.calledAt = now;
     if (parsed.data.status === 'completed') {
       item.completedAt = now;
+      const fee = getDoctorProfileSnapshot().consultationFee;
       completedBill = createWalkinVisitBill({
         patientName: item.patientName,
         patientPhone: item.patientPhone,
         visitReason: item.visitReason,
+        amount: fee > 0 ? fee : 600,
       });
     }
     persistQueue();
@@ -264,6 +329,7 @@ walkinQueueRouter.post(
     let completedQueueId: string | null = null;
 
     // Complete current with_doctor patient and auto-generate & store their visit bill
+    const fee = getDoctorProfileSnapshot().consultationFee;
     for (const q of queue) {
       if (q.status === 'with_doctor') {
         q.status = 'completed';
@@ -273,6 +339,7 @@ walkinQueueRouter.post(
           patientName: q.patientName,
           patientPhone: q.patientPhone,
           visitReason: q.visitReason,
+          amount: fee > 0 ? fee : 600,
         });
       }
     }
@@ -333,6 +400,9 @@ walkinQueueRouter.delete(
     const idx = queue.findIndex((q) => q.id === id);
     if (idx !== -1) {
       const [removed] = queue.splice(idx, 1);
+      if (removed.appointmentId) {
+        markAppointmentCompletedById(removed.appointmentId);
+      }
       persistQueue();
       recordActivity({
         userId: req.user!.id,
