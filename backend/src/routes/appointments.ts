@@ -16,7 +16,6 @@ import {
   sendAppointmentRescheduleNotice,
   type DispatchRecord,
 } from '../services/notifications.js';
-import { createWalkinVisitBill } from './billing.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { ensurePatientRecord } from './patients.js';
 
@@ -145,7 +144,7 @@ export function generateAvailableSlotsForDate(dateStr: string): {
   isOpen: boolean;
   dayName: string;
   durationMinutes: number;
-  slots: Array<{ startTime: string; endTime: string; label: string }>;
+  slots: Array<{ startTime: string; endTime: string; label: string; booked: boolean }>;
   reason?: string;
 } {
   const profile = getDoctorProfileSnapshot();
@@ -213,18 +212,17 @@ export function generateAvailableSlotsForDate(dateStr: string): {
       .map((a) => a.startTime)
   );
 
-  const slots: Array<{ startTime: string; endTime: string; label: string }> = [];
+  const slots: Array<{ startTime: string; endTime: string; label: string; booked: boolean }> = [];
   for (const [winStart, winEnd] of windows) {
     for (let t = winStart; t + duration <= winEnd; t += duration) {
       const startTime = toHHMM(t);
       const endTime = toHHMM(t + duration);
-      if (!occupiedStartTimes.has(startTime)) {
-        slots.push({
-          startTime,
-          endTime,
-          label: `${formatTime12h(startTime)} – ${formatTime12h(endTime)}`,
-        });
-      }
+      slots.push({
+        startTime,
+        endTime,
+        label: `${formatTime12h(startTime)} – ${formatTime12h(endTime)}`,
+        booked: occupiedStartTimes.has(startTime),
+      });
     }
   }
 
@@ -387,7 +385,9 @@ appointmentsRouter.post('/book', (req, res) => {
     return;
   }
 
-  const matchingSlot = availability.slots.find((s) => s.startTime === data.startTime);
+  const matchingSlot = availability.slots.find(
+    (s) => s.startTime === data.startTime && !s.booked
+  );
   if (!matchingSlot) {
     res.status(409).json({
       error:
@@ -680,7 +680,9 @@ appointmentsRouter.post('/:id/reschedule', async (req: AuthenticatedRequest, res
     return;
   }
 
-  const slot = availability.slots.find((s) => s.startTime === parsed.data.startTime);
+  const slot = availability.slots.find(
+    (s) => s.startTime === parsed.data.startTime && !s.booked
+  );
   if (!slot) {
     res.status(400).json({ error: 'Selected reschedule slot is outside working hours.' });
     return;
@@ -786,34 +788,6 @@ appointmentsRouter.post('/:id/cancel', async (req: AuthenticatedRequest, res) =>
     appointment: apt,
     dispatches,
     message: `Appointment ${apt.bookingId} cancelled. Patient notified via WhatsApp, SMS & Email.`,
-  });
-});
-
-appointmentsRouter.post('/:id/bill', (req: AuthenticatedRequest, res) => {
-  if (!req.user || !hasPermission(req.user.role, 'appointments:manage')) {
-    res.status(403).json({ error: 'Forbidden' });
-    return;
-  }
-
-  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-  const apt = appointments.find((a) => a.id === id);
-  if (!apt) {
-    res.status(404).json({ error: 'Appointment not found.' });
-    return;
-  }
-
-  const profile = getDoctorProfileSnapshot();
-  const bill = createWalkinVisitBill({
-    patientName: apt.patientName,
-    patientPhone: apt.patientPhone,
-    visitReason: apt.notes || apt.specialty || 'Appointment Consultation',
-    amount: profile.consultationFee || 600,
-  });
-
-  res.json({
-    appointment: apt,
-    bill,
-    message: `Bill ${bill.invoiceNumber} (₹${bill.totalAmount}) ready for ${apt.patientName}.`,
   });
 });
 

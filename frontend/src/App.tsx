@@ -220,6 +220,7 @@ export function App() {
               if (auth.user.role === 'receptionist') setActiveSection('reception_desk');
               else if (auth.user.role === 'admin') setActiveSection('admin_console');
               else if (auth.user.role === 'doctor') setActiveSection('doctor_portal');
+              else if (auth.user.role === 'assistant') setActiveSection('schedule');
               else setActiveSection('overview');
             }}
             onBackToWebsite={() => setShowStaffAuth(false)}

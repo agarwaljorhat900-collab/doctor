@@ -10,11 +10,13 @@ import {
   MapPin,
   Phone,
   Plus,
+  QrCode,
   Save,
   Stethoscope,
   Trash2,
   Video,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { apiFetch } from '../lib/api';
 import type { AuthUser, DoctorProfile } from '../types/clinic';
 
@@ -184,6 +186,103 @@ export const DoctorProfileView: React.FC<DoctorProfileViewProps> = ({ user, toke
                 }
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:bg-white focus:border-emerald-500 focus:outline-none"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Follow-Up Fee ({profile.currency})
+              </label>
+              <input
+                type="number"
+                min={0}
+                disabled={!canEdit}
+                value={profile.followUpFee ?? 300}
+                onChange={(e) =>
+                  setProfile({ ...profile, followUpFee: Number(e.target.value) })
+                }
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:bg-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Emergency Fee ({profile.currency})
+              </label>
+              <input
+                type="number"
+                min={0}
+                disabled={!canEdit}
+                value={profile.emergencyFee ?? 1200}
+                onChange={(e) =>
+                  setProfile({ ...profile, emergencyFee: Number(e.target.value) })
+                }
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-sm focus:bg-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Fees Structure & Payment QR (UPI) */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+              <QrCode className="h-4 w-4 text-emerald-600" />
+              <span>Payment QR (UPI) &amp; Fees Structure</span>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Fees Structure Summary
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={profile.procedureFeeNote ?? ''}
+                onChange={(e) =>
+                  setProfile({ ...profile, procedureFeeNote: e.target.value })
+                }
+                placeholder="e.g., Root Canal from ₹3,500 · Scaling ₹1,200"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+              <div className="sm:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Clinic UPI ID (for QR)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    value={profile.upiId ?? 'aureliahealth@okaxis'}
+                    onChange={(e) => setProfile({ ...profile, upiId: e.target.value })}
+                    placeholder="doctor@okaxis"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-code focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    UPI Payee Name
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    value={profile.upiPayeeName ?? 'Aurelia Dental Studio'}
+                    onChange={(e) =>
+                      setProfile({ ...profile, upiPayeeName: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-4 flex flex-col items-center p-2 bg-white rounded-xl border border-slate-200">
+                <QRCodeSVG
+                  value={`upi://pay?pa=${encodeURIComponent(
+                    profile.upiId || 'aureliahealth@okaxis'
+                  )}&pn=${encodeURIComponent(
+                    profile.upiPayeeName || profile.doctorName
+                  )}&am=${profile.consultationFee}&cu=INR`}
+                  size={76}
+                />
+                <span className="text-[10px] text-slate-500 mt-1">Live Payment QR</span>
+              </div>
             </div>
           </div>
 

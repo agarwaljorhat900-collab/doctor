@@ -104,8 +104,16 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
   const [statusFilter, setStatusFilter] = useState<'all' | WalkinStatus>('all');
   const [displayMode, setDisplayMode] = useState(false);
   const [activeBill, setActiveBill] = useState<CompletedBill | null>(null);
+  const [activeBillQueueId, setActiveBillQueueId] = useState<string | null>(null);
   const [billPayMethod, setBillPayMethod] = useState<'cash' | 'upi'>('upi');
   const [upiPaidConfirmed, setUpiPaidConfirmed] = useState(false);
+  const [clinicUpi, setClinicUpi] = useState<{ upiId: string; payeeName: string }>({
+    upiId: 'aureliahealth@okaxis',
+    payeeName: 'Aurelia Dental Studio',
+  });
+  const [quickChoices, setQuickChoices] = useState<
+    Array<{ id: string; label: string; name: string; phone: string; reason: string }>
+  >([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -136,7 +144,55 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
   useEffect(() => {
     loadQueue();
     loadTodayPatients();
-  }, [loadQueue, loadTodayPatients]);
+    apiFetch<{ profile: { upiId?: string; upiPayeeName?: string; doctorName?: string } }>(
+      '/doctor-profile',
+      { token }
+    )
+      .then((res) => {
+        if (res.profile) {
+          setClinicUpi({
+            upiId: res.profile.upiId || 'aureliahealth@okaxis',
+            payeeName: res.profile.upiPayeeName || res.profile.doctorName || 'Aurelia Dental Studio',
+          });
+        }
+      })
+      .catch(() => {});
+
+    Promise.all([
+      apiFetch<{
+        appointments: Array<{
+          id: string;
+          bookingId: string;
+          patientName: string;
+          patientPhone: string;
+          notes?: string;
+          specialty: string;
+          status: string;
+        }>;
+      }>('/appointments', { token }).catch(() => ({ appointments: [] })),
+      apiFetch<{
+        patients: Array<{ id: string; mrn: string; fullName: string; phone: string; notes?: string }>;
+      }>('/patients', { token }).catch(() => ({ patients: [] })),
+    ]).then(([aptRes, patRes]) => {
+      const fromApts = aptRes.appointments
+        .filter((a) => a.status === 'approved' || a.status === 'pending_approval' || a.status === 'rescheduled')
+        .map((a) => ({
+          id: `apt-${a.id}`,
+          label: `Booked (${a.bookingId}): ${a.patientName} · ${a.patientPhone}`,
+          name: a.patientName,
+          phone: a.patientPhone,
+          reason: a.notes || a.specialty,
+        }));
+      const fromPats = patRes.patients.map((p) => ({
+        id: `pat-${p.id}`,
+        label: `Patient (${p.mrn}): ${p.fullName} · ${p.phone}`,
+        name: p.fullName,
+        phone: p.phone,
+        reason: p.notes || 'Follow-up Consultation',
+      }));
+      setQuickChoices([...fromApts, ...fromPats]);
+    });
+  }, [loadQueue, loadTodayPatients, token]);
 
   const handleGenerateToken = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,7 +224,11 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
     setError(null);
     try {
       const res = await apiFetch<
-        QueueSnapshot & { message: string; completedBill?: CompletedBill | null }
+        QueueSnapshot & {
+          message: string;
+          completedBill?: CompletedBill | null;
+          completedQueueId?: string | null;
+        }
       >(
         `/walkin-queue/${id}/status`,
         {
@@ -182,6 +242,7 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
       if (res.completedBill) {
         setBillPayMethod('upi');
         setUpiPaidConfirmed(false);
+        setActiveBillQueueId(res.completedQueueId ?? id);
         setActiveBill(res.completedBill);
       }
     } catch (err) {
@@ -193,7 +254,11 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
     setError(null);
     try {
       const res = await apiFetch<
-        QueueSnapshot & { message: string; completedBill?: CompletedBill | null }
+        QueueSnapshot & {
+          message: string;
+          completedBill?: CompletedBill | null;
+          completedQueueId?: string | null;
+        }
       >(
         '/walkin-queue/call-next',
         {
@@ -206,6 +271,7 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
       if (res.completedBill) {
         setBillPayMethod('upi');
         setUpiPaidConfirmed(false);
+        setActiveBillQueueId(res.completedQueueId ?? null);
         setActiveBill(res.completedBill);
       }
     } catch (err) {
@@ -216,6 +282,7 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
   const handlePayBill = async (method: 'upi' | 'cash') => {
     if (!activeBill) return;
     const paidBill = activeBill;
+    const queueIdToRemove = activeBillQueueId;
     const res = await apiFetch<{ invoice: CompletedBill; message: string }>(
       `/billing/invoices/${paidBill.id}/pay`,
       {
@@ -224,10 +291,18 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
         body: JSON.stringify({ method, amount: paidBill.totalAmount }),
       }
     );
+    if (queueIdToRemove) {
+      await apiFetch(`/walkin-queue/${queueIdToRemove}`, {
+        method: 'DELETE',
+        token,
+      }).catch(() => {});
+    }
     setActiveBill(null);
+    setActiveBillQueueId(null);
     setUpiPaidConfirmed(false);
+    await loadQueue();
     await loadTodayPatients();
-    setFeedback(`Stored in Today's Patients & Billing: ${res.message}`);
+    setFeedback(`Payment confirmed & removed from queue: ${res.message}`);
   };
 
   const downloadBillPdf = (bill: CompletedBill) => {
@@ -362,6 +437,28 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
               <Plus className="h-4 w-4 text-emerald-600" />
               <span>New Walk-In &amp; Token</span>
             </div>
+
+            {quickChoices.length > 0 && (
+              <select
+                defaultValue=""
+                onChange={(e) => {
+                  const chosen = quickChoices.find((c) => c.id === e.target.value);
+                  if (chosen) {
+                    setPatientName(chosen.name);
+                    setPatientPhone(chosen.phone);
+                    setVisitReason(chosen.reason);
+                  }
+                }}
+                className="w-full rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+              >
+                <option value="">Quick-fill from Booked Appointment / Patient...</option>
+                {quickChoices.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <input
               type="text"
@@ -682,8 +779,10 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                   <div className="rounded-xl border border-slate-200 p-4 flex flex-col items-center text-center space-y-3 bg-slate-50/50">
                     <div className="p-3 bg-white rounded-xl border border-slate-200">
                       <QRCodeSVG
-                        value={`upi://pay?pa=aureliahealth@okaxis&pn=${encodeURIComponent(
-                          'Aurelia Dental Studio'
+                        value={`upi://pay?pa=${encodeURIComponent(
+                          clinicUpi.upiId
+                        )}&pn=${encodeURIComponent(
+                          clinicUpi.payeeName
                         )}&am=${activeBill.totalAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(
                           activeBill.invoiceNumber
                         )}`}

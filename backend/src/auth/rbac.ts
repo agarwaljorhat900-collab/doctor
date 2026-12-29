@@ -47,8 +47,11 @@ export const ROLE_DEFINITIONS: Record<
   },
   doctor: {
     label: 'Doctor',
-    description: 'Clinical care, patient EHR, SOAP notes, e-prescriptions, and own schedule.',
+    description: 'Full clinic access: patient EHR, prescriptions, walk-in queue, billing, profile, QR & settings.',
     permissions: [
+      'clinic:manage',
+      'users:manage',
+      'roles:view',
       'patients:read',
       'patients:write',
       'vitals:write',
@@ -56,6 +59,8 @@ export const ROLE_DEFINITIONS: Record<
       'appointments:manage',
       'clinical:write',
       'billing:read',
+      'billing:manage',
+      'audit:read',
       'audit:read_self',
     ],
   },
@@ -74,11 +79,13 @@ export const ROLE_DEFINITIONS: Record<
   },
   assistant: {
     label: 'Assistant',
-    description: 'Pre-consultation vitals intake and daily patient queue visibility.',
+    description: 'Check doctor timetable, approve/cancel/reschedule appointments with auto-messages, and manage walk-in queue.',
     permissions: [
       'patients:read',
-      'vitals:write',
       'appointments:read',
+      'appointments:manage',
+      'billing:read',
+      'billing:manage',
       'audit:read_self',
     ],
   },

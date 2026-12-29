@@ -137,13 +137,13 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
   });
   const [bookSlot, setBookSlot] = useState('');
   const [bookVisitType, setBookVisitType] = useState<'in_person' | 'video'>('in_person');
-  const [slots, setSlots] = useState<Array<{ startTime: string; label: string }>>([]);
+  const [slots, setSlots] = useState<Array<{ startTime: string; label: string; booked?: boolean }>>([]);
   const [slotsReason, setSlotsReason] = useState<string | null>(null);
 
   const [rescheduleTarget, setRescheduleTarget] = useState<PortalAppointment | null>(null);
   const [reschedDate, setReschedDate] = useState('');
   const [reschedSlot, setReschedSlot] = useState('');
-  const [reschedSlots, setReschedSlots] = useState<Array<{ startTime: string; label: string }>>([]);
+  const [reschedSlots, setReschedSlots] = useState<Array<{ startTime: string; label: string; booked?: boolean }>>([]);
 
   // Profile edit state
   const [profileDraft, setProfileDraft] = useState<PatientProfile | null>(null);
@@ -184,25 +184,27 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
     if (!bookDate) return;
     apiFetch<{
       isOpen: boolean;
-      slots: Array<{ startTime: string; label: string }>;
+      slots: Array<{ startTime: string; label: string; booked?: boolean }>;
       reason?: string;
     }>(`/appointments/slots?date=${bookDate}`)
       .then((res) => {
         setSlots(res.isOpen ? res.slots : []);
         setSlotsReason(res.isOpen ? null : res.reason ?? 'Clinic closed.');
-        setBookSlot(res.slots[0]?.startTime ?? '');
+        const firstOpen = res.slots.find((s) => !s.booked);
+        setBookSlot(firstOpen?.startTime ?? '');
       })
       .catch(() => setSlots([]));
   }, [bookDate]);
 
   useEffect(() => {
     if (!rescheduleTarget || !reschedDate) return;
-    apiFetch<{ isOpen: boolean; slots: Array<{ startTime: string; label: string }> }>(
+    apiFetch<{ isOpen: boolean; slots: Array<{ startTime: string; label: string; booked?: boolean }> }>(
       `/appointments/slots?date=${reschedDate}`
     )
       .then((res) => {
         setReschedSlots(res.isOpen ? res.slots : []);
-        setReschedSlot(res.slots[0]?.startTime ?? '');
+        const firstOpen = res.slots.find((s) => !s.booked);
+        setReschedSlot(firstOpen?.startTime ?? '');
       })
       .catch(() => setReschedSlots([]));
   }, [rescheduleTarget, reschedDate]);
@@ -530,8 +532,8 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 >
                   {slots.map((s) => (
-                    <option key={s.startTime} value={s.startTime}>
-                      {s.label}
+                    <option key={s.startTime} value={s.startTime} disabled={s.booked}>
+                      {s.label}{s.booked ? ' (Booked — Unavailable)' : ''}
                     </option>
                   ))}
                 </select>
@@ -881,8 +883,8 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
             >
               {reschedSlots.map((s) => (
-                <option key={s.startTime} value={s.startTime}>
-                  {s.label}
+                <option key={s.startTime} value={s.startTime} disabled={s.booked}>
+                  {s.label}{s.booked ? ' (Booked — Unavailable)' : ''}
                 </option>
               ))}
             </select>

@@ -218,6 +218,11 @@ export interface DoctorProfile {
   awards: AwardItem[];
   languagesSpoken: string[];
   consultationFee: number;
+  followUpFee?: number;
+  emergencyFee?: number;
+  procedureFeeNote?: string;
+  upiId?: string;
+  upiPayeeName?: string;
   currency: string;
   specializations: string[];
   workingHours: WorkingHourRow[];

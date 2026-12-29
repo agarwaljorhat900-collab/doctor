@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Banknote,
   Bell,
   Calendar,
   CalendarClock,
@@ -9,15 +8,12 @@ import {
   Clock,
   Mail,
   MessageCircle,
-  QrCode,
-  Receipt,
   RefreshCw,
   Settings2,
   Smartphone,
   X,
   XCircle,
 } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
 import { apiFetch } from '../lib/api';
 import type { AuthUser } from '../types/clinic';
 
@@ -82,19 +78,6 @@ interface SchedulingSettings {
   preVisitInstructions: string;
 }
 
-interface AppointmentBill {
-  id: string;
-  invoiceNumber: string;
-  patientName: string;
-  patientPhone: string;
-  items: Array<{ description: string; qty: number; unitPrice: number }>;
-  subtotal: number;
-  gstRate: number;
-  gstAmount: number;
-  totalAmount: number;
-  status: string;
-}
-
 interface AppointmentsViewProps {
   user: AuthUser;
   token: string;
@@ -133,20 +116,12 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Checkup & Payment modal (removes from Appointments only after checkup + payment complete)
-  const [checkoutTarget, setCheckoutTarget] = useState<{
-    apt: CrmAppointment;
-    bill: AppointmentBill;
-  } | null>(null);
-  const [payMethod, setPayMethod] = useState<'upi' | 'cash'>('upi');
-  const [upiPaidConfirmed, setUpiPaidConfirmed] = useState(false);
-
   // Reschedule modal
   const [rescheduleTarget, setRescheduleTarget] = useState<CrmAppointment | null>(null);
   const [newDate, setNewDate] = useState('');
   const [newStartTime, setNewStartTime] = useState('');
   const [availableSlots, setAvailableSlots] = useState<
-    Array<{ startTime: string; label: string }>
+    Array<{ startTime: string; label: string; booked?: boolean }>
   >([]);
 
   const canManage = user.permissions.includes('appointments:manage');
@@ -176,66 +151,16 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
 
   useEffect(() => {
     if (!rescheduleTarget || !newDate) return;
-    apiFetch<{ slots: Array<{ startTime: string; label: string }> }>(
+    apiFetch<{ slots: Array<{ startTime: string; label: string; booked?: boolean }> }>(
       `/appointments/slots?date=${newDate}`
     )
       .then((res) => {
         setAvailableSlots(res.slots);
-        if (res.slots[0]) setNewStartTime(res.slots[0].startTime);
+        const firstOpen = res.slots.find((s) => !s.booked);
+        if (firstOpen) setNewStartTime(firstOpen.startTime);
       })
       .catch(() => setAvailableSlots([]));
   }, [rescheduleTarget, newDate]);
-
-  const handleStartCheckout = async (apt: CrmAppointment) => {
-    setBusyId(apt.id);
-    setError(null);
-    setFeedback(null);
-    try {
-      const res = await apiFetch<{ bill: AppointmentBill }>(`/appointments/${apt.id}/bill`, {
-        method: 'POST',
-        token,
-      });
-      setPayMethod('upi');
-      setUpiPaidConfirmed(false);
-      setCheckoutTarget({ apt, bill: res.bill });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not open checkup bill.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleCompleteCheckout = async (method: 'upi' | 'cash') => {
-    if (!checkoutTarget) return;
-    setBusyId(checkoutTarget.apt.id);
-    setError(null);
-    try {
-      await apiFetch(`/billing/invoices/${checkoutTarget.bill.id}/pay`, {
-        method: 'POST',
-        token,
-        body: JSON.stringify({
-          method,
-          amount: checkoutTarget.bill.totalAmount,
-        }),
-      });
-      const res = await apiFetch<{ message: string }>(
-        `/appointments/${checkoutTarget.apt.id}/complete`,
-        {
-          method: 'POST',
-          token,
-        }
-      );
-      setFeedback(
-        `${res.message} Payment (₹${checkoutTarget.bill.totalAmount} via ${method.toUpperCase()}) stored in Today's Patients & Billing.`
-      );
-      setCheckoutTarget(null);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not complete checkup & payment.');
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const handleAction = async (
     id: string,
@@ -582,11 +507,11 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
                         <button
                           type="button"
                           disabled={busyId === apt.id}
-                          onClick={() => handleStartCheckout(apt)}
+                          onClick={() => handleAction(apt.id, 'complete')}
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Complete Checkup &amp; Pay</span>
+                          <span>Complete</span>
                         </button>
                       )}
                       {apt.status === 'pending_approval' && (
@@ -925,8 +850,8 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 >
                   {availableSlots.map((s) => (
-                    <option key={s.startTime} value={s.startTime}>
-                      {s.label}
+                    <option key={s.startTime} value={s.startTime} disabled={s.booked}>
+                      {s.label}{s.booked ? ' (Booked)' : ''}
                     </option>
                   ))}
                 </select>
@@ -940,136 +865,6 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
               Confirm Reschedule
             </button>
           </form>
-        </div>
-      )}
-
-      {/* CHECKUP & PAYMENT MODAL (Cash & UPI QR only — removes from Appointments on Complete) */}
-      {checkoutTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-[2px]"
-          onClick={() => setCheckoutTarget(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl animate-scale-in"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Receipt className="h-4 w-4 text-emerald-600" />
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Checkup &amp; Payment — {checkoutTarget.bill.invoiceNumber}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCheckoutTarget(null)}
-                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1.5">
-              <div className="font-semibold text-slate-900">
-                {checkoutTarget.apt.patientName} ({checkoutTarget.apt.patientPhone})
-              </div>
-              <div className="text-slate-600">
-                {checkoutTarget.bill.items[0]?.description} — ₹{checkoutTarget.bill.subtotal}
-              </div>
-              <div className="text-slate-500">
-                GST ({checkoutTarget.bill.gstRate}%): ₹{checkoutTarget.bill.gstAmount}
-              </div>
-              <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between font-semibold text-slate-900 text-sm">
-                <span>Total Payable</span>
-                <span>₹{checkoutTarget.bill.totalAmount}</span>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPayMethod('upi')}
-                  className={`inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition ${
-                    payMethod === 'upi'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <QrCode className="h-3.5 w-3.5" /> UPI (QR)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPayMethod('cash')}
-                  className={`inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition ${
-                    payMethod === 'cash'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <Banknote className="h-3.5 w-3.5" /> Cash
-                </button>
-              </div>
-
-              {payMethod === 'upi' && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col items-center gap-3">
-                  <div className="p-2.5 bg-white rounded-xl border border-slate-200 shadow-2xs">
-                    <QRCodeSVG
-                      value={`upi://pay?pa=aureliahealth@okaxis&pn=${encodeURIComponent(
-                        'Aurelia Dental Studio'
-                      )}&am=${checkoutTarget.bill.totalAmount}&cu=INR&tn=${encodeURIComponent(
-                        checkoutTarget.bill.invoiceNumber
-                      )}`}
-                      size={140}
-                    />
-                  </div>
-                  <div className="text-center">
-                    <div className="text-xs font-semibold text-slate-900">
-                      Scan UPI QR to pay ₹{checkoutTarget.bill.totalAmount}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      aureliahealth@okaxis · GPay / PhonePe / Paytm
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setUpiPaidConfirmed((prev) => !prev)}
-                    className={`w-full py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
-                      upiPaidConfirmed
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {upiPaidConfirmed ? '✓ Payment Done (Confirmed)' : 'Mark Payment Done'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!upiPaidConfirmed || busyId === checkoutTarget.apt.id}
-                    onClick={() => handleCompleteCheckout('upi')}
-                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold cursor-pointer disabled:cursor-not-allowed transition"
-                  >
-                    Complete Checkup &amp; Payment
-                  </button>
-                </div>
-              )}
-
-              {payMethod === 'cash' && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                  <div className="text-xs text-slate-600 text-center">
-                    Collect <span className="font-semibold text-slate-900">₹{checkoutTarget.bill.totalAmount}</span> in cash from {checkoutTarget.apt.patientName}.
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busyId === checkoutTarget.apt.id}
-                    onClick={() => handleCompleteCheckout('cash')}
-                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer transition"
-                  >
-                    Patient Paid (Cash) — Complete
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       )}
     </div>

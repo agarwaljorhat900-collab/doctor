@@ -39,10 +39,8 @@ const ROLE_PRESETS: Array<{
   email: string;
   badge: string;
 }> = [
-  { role: 'admin', label: 'Admin', email: 'admin@curaos.health', badge: 'Full Governance' },
-  { role: 'doctor', label: 'Doctor', email: 'doctor@curaos.health', badge: 'Clinical & Rx' },
-  { role: 'receptionist', label: 'Receptionist', email: 'receptionist@curaos.health', badge: 'Queue & Billing' },
-  { role: 'assistant', label: 'Assistant', email: 'assistant@curaos.health', badge: 'Vitals & Intake' },
+  { role: 'doctor', label: 'Doctor', email: 'doctor@curaos.health', badge: 'All Clinic Facilities' },
+  { role: 'assistant', label: 'Assistant', email: 'assistant@curaos.health', badge: 'Timetable, Approvals & Walk-In' },
 ];
 
 export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({

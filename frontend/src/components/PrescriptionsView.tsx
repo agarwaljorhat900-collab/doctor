@@ -88,6 +88,9 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
   const [formulary, setFormulary] = useState<MedicineItem[]>([]);
   const [templates, setTemplates] = useState<RxTemplate[]>([]);
   const [history, setHistory] = useState<PrescriptionRecord[]>([]);
+  const [recentPatients, setRecentPatients] = useState<
+    Array<{ id: string; label: string; name: string; phone: string; email: string; ageSex: string }>
+  >([]);
   const [medSearch, setMedSearch] = useState('');
   const [favOnly, setFavOnly] = useState(false);
 
@@ -142,7 +145,60 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+    Promise.all([
+      apiFetch<{
+        patients: Array<{
+          id: string;
+          mrn: string;
+          fullName: string;
+          phone: string;
+          email?: string;
+          age?: number;
+          gender?: string;
+        }>;
+      }>('/patients', { token }).catch(() => ({ patients: [] })),
+      apiFetch<{
+        patients: Array<{ id: string; patientName: string; patientPhone: string; invoiceNumber: string }>;
+      }>('/billing/today-patients', { token }).catch(() => ({ patients: [] })),
+    ]).then(([patRes, todayRes]) => {
+      const seen = new Set<string>();
+      const list: Array<{
+        id: string;
+        label: string;
+        name: string;
+        phone: string;
+        email: string;
+        ageSex: string;
+      }> = [];
+      for (const t of todayRes.patients) {
+        const key = `${t.patientName.toLowerCase()}|${t.patientPhone}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({
+          id: `today-${t.id}`,
+          label: `Today (${t.invoiceNumber}): ${t.patientName} · ${t.patientPhone}`,
+          name: t.patientName,
+          phone: t.patientPhone,
+          email: '',
+          ageSex: 'Adult',
+        });
+      }
+      for (const p of patRes.patients) {
+        const key = `${p.fullName.toLowerCase()}|${p.phone}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({
+          id: `pat-${p.id}`,
+          label: `${p.mrn}: ${p.fullName} · ${p.phone}`,
+          name: p.fullName,
+          phone: p.phone,
+          email: p.email || '',
+          ageSex: `${p.age ?? 30}${p.gender ? p.gender[0] : ''}`,
+        });
+      }
+      setRecentPatients(list);
+    });
+  }, [loadData, token]);
 
   const applyTemplate = (tpl: RxTemplate) => {
     setDiagnosis(tpl.diagnosis);
@@ -453,6 +509,34 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({ user, toke
           onSubmit={handleSaveRx}
           className="lg:col-span-8 bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 space-y-4 shadow-2xs"
         >
+          {recentPatients.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-600 shrink-0">
+                Recent Patient:
+              </span>
+              <select
+                defaultValue=""
+                onChange={(e) => {
+                  const chosen = recentPatients.find((p) => p.id === e.target.value);
+                  if (chosen) {
+                    setPatientName(chosen.name);
+                    setPatientPhone(chosen.phone);
+                    if (chosen.email) setPatientEmail(chosen.email);
+                    setPatientAgeSex(chosen.ageSex);
+                  }
+                }}
+                className="flex-1 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs text-slate-800 focus:outline-none"
+              >
+                <option value="">Select a recent / today&apos;s patient to prescribe...</option>
+                {recentPatients.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
             <input
               type="text"

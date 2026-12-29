@@ -194,11 +194,16 @@ export const AppShell: React.FC<AppShellProps> = ({
         {/* Grouped Navigation Links (Clean, no P1/P2 clutter) */}
         <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
           {NAV_GROUPS.map((grp) => {
-            const visible = grp.items.filter(
-              (item) =>
+            const assistantAllowed: NavSectionId[] = ['calendar', 'schedule', 'walkin_queue'];
+            const visible = grp.items.filter((item) => {
+              if (user.role === 'assistant') {
+                return assistantAllowed.includes(item.id);
+              }
+              return (
                 !item.requiredPermission ||
                 user.permissions.includes(item.requiredPermission)
-            );
+              );
+            });
             if (visible.length === 0) return null;
             return (
               <div key={grp.group} className="space-y-1">

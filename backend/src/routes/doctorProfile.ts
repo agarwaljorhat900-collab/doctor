@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { hasPermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { readLocalStore, writeLocalStore } from '../config/localStore.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const doctorProfileRouter = Router();
@@ -50,6 +51,14 @@ const updateProfileSchema = z.object({
   awards: z.array(awardSchema),
   languagesSpoken: z.array(z.string().min(1)).min(1),
   consultationFee: z.coerce.number().min(0),
+  followUpFee: z.coerce.number().min(0).default(300),
+  emergencyFee: z.coerce.number().min(0).default(1200),
+  procedureFeeNote: z
+    .string()
+    .max(500)
+    .default('Root Canal from ₹3,500 · Ultrasonic Scaling ₹1,200 · Crown & Implant Consult ₹600'),
+  upiId: z.string().min(3).max(120).default('aureliahealth@okaxis'),
+  upiPayeeName: z.string().min(2).max(120).default('Aurelia Dental Studio'),
   currency: z.string().default('INR'),
   specializations: z.array(z.string().min(1)).min(1),
   workingHours: z.array(workingHourSchema),
@@ -72,7 +81,9 @@ const updateProfileSchema = z.object({
 
 export type DoctorProfilePayload = z.infer<typeof updateProfileSchema>;
 
-let currentDoctorProfile: DoctorProfilePayload = {
+let currentDoctorProfile: DoctorProfilePayload = readLocalStore<DoctorProfilePayload>(
+  'doctor_profile',
+  {
   doctorName: 'Dr. Arjun Mehta, BDS, MDS',
   qualification: 'BDS, MDS (Conservative Dentistry & Endodontics) · Implantologist',
   experienceYears: 15,
@@ -101,6 +112,11 @@ let currentDoctorProfile: DoctorProfilePayload = {
   ],
   languagesSpoken: ['English', 'Hindi', 'Kannada', 'Gujarati'],
   consultationFee: 600,
+  followUpFee: 300,
+  emergencyFee: 1200,
+  procedureFeeNote: 'Root Canal from ₹3,500 · Ultrasonic Scaling ₹1,200 · Crown & Implant Consult ₹600',
+  upiId: 'aureliahealth@okaxis',
+  upiPayeeName: 'Aurelia Dental Studio',
   currency: 'INR',
   specializations: [
     'Root Canal & Microscope Endodontics',
@@ -169,7 +185,8 @@ let currentDoctorProfile: DoctorProfilePayload = {
     },
   ],
   videoIntroUrl: 'https://www.youtube.com/embed/ScMzIvxBSi4',
-};
+  }
+);
 
 // Public read endpoint for both Landing Website and CRM
 export function getDoctorProfileSnapshot(): DoctorProfilePayload {
@@ -200,6 +217,7 @@ doctorProfileRouter.put('/', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   currentDoctorProfile = parsed.data;
+  writeLocalStore('doctor_profile', currentDoctorProfile);
   recordActivity({
     userId: req.user!.id,
     actorName: req.user!.fullName,

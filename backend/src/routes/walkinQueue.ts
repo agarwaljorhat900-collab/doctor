@@ -246,6 +246,7 @@ walkinQueueRouter.patch(
     res.json({
       entry: item,
       completedBill,
+      completedQueueId: completedBill ? item.id : null,
       ...computeQueueSnapshot(),
       message: completedBill
         ? `Token ${item.tokenCode} completed. Bill ${completedBill.invoiceNumber} (₹${completedBill.totalAmount}) generated & stored.`
@@ -260,12 +261,14 @@ walkinQueueRouter.post(
   (req: AuthenticatedRequest, res) => {
     const now = new Date().toISOString();
     let completedBill: InvoiceRecord | null = null;
+    let completedQueueId: string | null = null;
 
     // Complete current with_doctor patient and auto-generate & store their visit bill
     for (const q of queue) {
       if (q.status === 'with_doctor') {
         q.status = 'completed';
         q.completedAt = now;
+        completedQueueId = q.id;
         completedBill = createWalkinVisitBill({
           patientName: q.patientName,
           patientPhone: q.patientPhone,
@@ -285,6 +288,7 @@ walkinQueueRouter.post(
       persistQueue();
       res.json({
         completedBill,
+        completedQueueId,
         ...computeQueueSnapshot(),
         message: completedBill
           ? `Visit completed & bill ${completedBill.invoiceNumber} (₹${completedBill.totalAmount}) stored. No more waiting patients.`
@@ -312,10 +316,34 @@ walkinQueueRouter.post(
     res.json({
       entry: nextWaiting,
       completedBill,
+      completedQueueId,
       ...computeQueueSnapshot(),
       message: completedBill
         ? `Generated bill ${completedBill.invoiceNumber} (₹${completedBill.totalAmount}). Now serving ${nextWaiting.tokenCode} — ${nextWaiting.patientName}.`
         : `Now serving ${nextWaiting.tokenCode} — ${nextWaiting.patientName}.`,
     });
+  }
+);
+
+walkinQueueRouter.delete(
+  '/:id',
+  requirePermission('appointments:manage'),
+  (req: AuthenticatedRequest, res) => {
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const idx = queue.findIndex((q) => q.id === id);
+    if (idx !== -1) {
+      const [removed] = queue.splice(idx, 1);
+      persistQueue();
+      recordActivity({
+        userId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'walkin.paid_removed',
+        resource: 'walkin_queue',
+        details: `Removed paid walk-in ${removed.tokenCode} (${removed.patientName}) from active queue`,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+    }
+    res.json({ ...computeQueueSnapshot(), removed: idx !== -1 });
   }
 );
