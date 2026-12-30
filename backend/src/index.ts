@@ -29,8 +29,12 @@ import { whatsappRouter } from './routes/whatsapp.js';
 const app = express();
 
 app.set('trust proxy', 1);
-app.use(securityHelmet);
+
 app.use(corsMiddleware);
+app.options("*", corsMiddleware);
+
+app.use(securityHelmet);
+
 app.use(express.json({ limit: '10mb' }));
 app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 app.use('/api', apiRateLimiter);
