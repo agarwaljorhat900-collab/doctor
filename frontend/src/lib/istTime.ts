@@ -1,17 +1,26 @@
 export const IST_TIMEZONE = 'Asia/Kolkata';
 
-export function getTodayIST(offsetDays = 0): string {
-  const target = new Date(Date.now() + offsetDays * 86400_000);
+export function toDateStringIST(input: string | number | Date): string {
+  const target = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(target.getTime())) return String(input).slice(0, 10);
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: IST_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(target);
-  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2027';
   const m = parts.find((p) => p.type === 'month')?.value ?? '01';
   const d = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayIST(offsetDays = 0, baseMs = Date.now()): string {
+  return toDateStringIST(baseMs + offsetDays * 86400_000);
+}
+
+export function isSameDayIST(isoTimestamp: string, istDateStr: string): boolean {
+  return toDateStringIST(isoTimestamp) === istDateStr;
 }
 
 export function formatDateIST(dateOrIso: string): string {

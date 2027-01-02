@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Stethoscope,
   Ticket,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -217,6 +218,28 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
       setPriority('normal');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate token.');
+    }
+  };
+
+  const handleDeleteQueueItem = async (item: WalkinItem) => {
+    if (
+      !window.confirm(
+        `Remove ${item.tokenCode} (${item.patientName}) from the walk-in queue? The patient profile will be kept.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<QueueSnapshot>(`/walkin-queue/${item.id}?keepAppointment=true`, {
+        method: 'DELETE',
+        token,
+      });
+      setSnapshot(res);
+      setFeedback(`Removed ${item.tokenCode} (${item.patientName}) from queue. Patient record kept.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove walk-in entry.');
     }
   };
 
@@ -590,32 +613,44 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                   </div>
                 </div>
 
-                {canManage && item.status !== 'completed' && item.status !== 'cancelled' && (
+                {canManage && (
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {item.status === 'waiting' && (
-                      <button
-                        type="button"
-                        onClick={() => handleStatusChange(item.id, 'with_doctor')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium cursor-pointer"
-                      >
-                        <Stethoscope className="h-3 w-3" /> With Doctor
-                      </button>
-                    )}
-                    {item.status === 'with_doctor' && (
-                      <button
-                        type="button"
-                        onClick={() => handleStatusChange(item.id, 'completed')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium cursor-pointer"
-                      >
-                        <UserCheck className="h-3 w-3" /> Complete
-                      </button>
+                    {item.status !== 'completed' && item.status !== 'cancelled' && (
+                      <>
+                        {item.status === 'waiting' && (
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(item.id, 'with_doctor')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium cursor-pointer"
+                          >
+                            <Stethoscope className="h-3 w-3" /> With Doctor
+                          </button>
+                        )}
+                        {item.status === 'with_doctor' && (
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(item.id, 'completed')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium cursor-pointer"
+                          >
+                            <UserCheck className="h-3 w-3" /> Complete
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(item.id, 'cancelled')}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-xs font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
-                      onClick={() => handleStatusChange(item.id, 'cancelled')}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-xs font-medium cursor-pointer"
+                      onClick={() => handleDeleteQueueItem(item)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                      title="Remove from walk-in queue (keeps patient record)"
                     >
-                      Cancel
+                      <Trash2 className="h-3 w-3" /> Delete
                     </button>
                   </div>
                 )}

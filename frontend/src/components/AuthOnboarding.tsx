@@ -9,20 +9,25 @@ import {
   KeyRound,
   Lock,
   Mail,
-  ShieldCheck,
   Smartphone,
   Sparkles,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { supabase } from '../lib/supabase';
 import {
   SPECIALTIES,
   type AuthUser,
   type Clinic,
   type SpecialtyId,
-  type UserRole,
 } from '../types/clinic';
 
-type AuthMode = 'password' | 'otp_request' | 'otp_verify' | 'forgot_request' | 'forgot_reset';
+type AuthMode =
+  | 'password'
+  | 'otp_request'
+  | 'otp_verify'
+  | 'forgot_request'
+  | 'forgot_reset'
+  | 'supabase_set_password';
 
 interface AuthOnboardingProps {
   onAuthenticated: (params: {
@@ -33,21 +38,16 @@ interface AuthOnboardingProps {
   onBackToWebsite?: () => void;
 }
 
-const ROLE_PRESETS: Array<{
-  role: UserRole;
-  label: string;
-  email: string;
-  badge: string;
-}> = [
-  { role: 'doctor', label: 'Doctor', email: 'doctor@curaos.health', badge: 'All Clinic Facilities' },
-  { role: 'assistant', label: 'Assistant', email: 'assistant@curaos.health', badge: 'Timetable, Approvals & Walk-In' },
-];
-
 export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
   onAuthenticated,
   onBackToWebsite,
 }) => {
-  const [mode, setMode] = useState<AuthMode>('password');
+  const [mode, setMode] = useState<AuthMode>(() => {
+    const h = window.location.hash;
+    return h.includes('type=recovery') || h.includes('type=invite') || h.includes('access_token=')
+      ? 'supabase_set_password'
+      : 'password';
+  });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -58,7 +58,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
   const [otpPurpose, setOtpPurpose] = useState<'login_otp' | 'two_factor'>('login_otp');
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,7 +114,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
         token?: string;
         user?: AuthUser;
         requiresTwoFactor?: boolean;
-        devOtpPreview?: string;
       }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password, rememberMe }),
@@ -124,7 +122,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
       if (res.requiresTwoFactor) {
         setOtpPurpose('two_factor');
         setOtpCode('');
-        setDevOtpHint(res.devOtpPreview ?? null);
         setNotice('Two-Factor Authentication is enabled. Enter the 6-digit verification code.');
         setMode('otp_verify');
         return;
@@ -150,14 +147,12 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
       const res = await apiFetch<{
         sent: boolean;
         message: string;
-        devOtpPreview?: string;
       }>('/auth/request-otp', {
         method: 'POST',
         body: JSON.stringify({ email, purpose: 'login_otp' }),
       });
       setOtpPurpose('login_otp');
       setOtpCode('');
-      setDevOtpHint(res.devOtpPreview ?? null);
       setNotice(res.message);
       setMode('otp_verify');
     } catch (err) {
@@ -200,16 +195,12 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
       const res = await apiFetch<{
         sent: boolean;
         message: string;
-        devOtpPreview?: string;
-      }>('/auth/forgot-password', {
+      }>('/auth/request-reset-link', {
         method: 'POST',
         body: JSON.stringify({ email }),
       });
-      setOtpCode('');
-      setNewPassword('');
-      setDevOtpHint(res.devOtpPreview ?? null);
       setNotice(res.message);
-      setMode('forgot_reset');
+      setMode('password');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not initiate password reset.');
     } finally {
@@ -231,7 +222,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
           newPassword,
         }),
       });
-      setDevOtpHint(null);
       setPassword(newPassword);
       setNotice(res.message);
       setMode('password');
@@ -288,46 +278,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
               </div>
             ))}
           </div>
-
-          {/* Quick Role Switcher for Testing */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-2xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Demo Role Accounts (Password: Password@123)
-              </span>
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {ROLE_PRESETS.map((preset) => {
-                const selected = email.toLowerCase() === preset.email;
-                return (
-                  <button
-                    key={preset.role}
-                    type="button"
-                    onClick={() => {
-                      setEmail(preset.email);
-                      setPassword('');
-                      setError(null);
-                    }}
-                    className={`text-left px-3 py-2 rounded-xl border text-xs transition cursor-pointer ${
-                      selected
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div className="font-semibold">{preset.label}</div>
-                    <div
-                      className={`text-[10px] ${
-                        selected ? 'text-slate-300' : 'text-slate-500'
-                      }`}
-                    >
-                      {preset.badge}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
 
         {/* Right Auth Card */}
@@ -344,13 +294,15 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
                       : 'Enter Verification Code')}
                   {mode === 'forgot_request' && 'Reset Your Password'}
                   {mode === 'forgot_reset' && 'Set a New Password'}
+                  {mode === 'supabase_set_password' && 'Set Your Admin Password'}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {mode === 'password' && 'Authenticate with your encrypted clinic credentials.'}
                   {mode === 'otp_request' && 'Receive a 6-digit one-time code to sign in.'}
                   {mode === 'otp_verify' && `Enter the 6-digit code sent to ${email}`}
-                  {mode === 'forgot_request' && 'We will send a 6-digit recovery OTP to your email.'}
+                  {mode === 'forgot_request' && 'We will send a private Supabase reset link to your email.'}
                   {mode === 'forgot_reset' && 'Verify your OTP and choose a strong new password.'}
+                  {mode === 'supabase_set_password' && 'Choose a private password for your Supabase Auth account.'}
                 </p>
               </div>
               <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/60">
@@ -365,13 +317,8 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
             )}
 
             {notice && (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-800 space-y-1">
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-800">
                 <div>{notice}</div>
-                {devOtpHint && (
-                  <div className="font-mono-code text-[11px] bg-white/80 inline-block px-2 py-0.5 rounded border border-emerald-200">
-                    Dev OTP Code: <strong>{devOtpHint}</strong>
-                  </div>
-                )}
               </div>
             )}
 
@@ -565,7 +512,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setDevOtpHint(null);
                     setMode('password');
                   }}
                   className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
@@ -646,6 +592,58 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({
                   className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-medium text-sm py-3 px-4 transition cursor-pointer disabled:opacity-60"
                 >
                   <span>{isLoading ? 'Updating Password...' : 'Reset Password'}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </form>
+            )}
+
+            {/* Mode 6: Set Password from Supabase Invite/Recovery Email Link */}
+            {mode === 'supabase_set_password' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setError(null);
+                  setIsLoading(true);
+                  try {
+                    if (!supabase) {
+                      throw new Error('Supabase client is not configured.');
+                    }
+                    const { error: updateErr } = await supabase.auth.updateUser({
+                      password: newPassword,
+                    });
+                    if (updateErr) throw updateErr;
+                    window.history.replaceState(null, '', window.location.pathname);
+                    setNotice('Password saved! You can now sign in with your email and new password.');
+                    setNewPassword('');
+                    setMode('password');
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Could not set password.');
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+                className="space-y-4"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    New Password (min 8 characters)
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    minLength={8}
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Create a strong private password"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isLoading || newPassword.length < 8}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm py-3 px-4 transition cursor-pointer disabled:opacity-60"
+                >
+                  <span>{isLoading ? 'Saving Password...' : 'Save Password & Continue'}</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </form>

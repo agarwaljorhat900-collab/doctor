@@ -34,63 +34,7 @@ export interface EnquiryRecord {
   updatedAt: string;
 }
 
-const enquiries: EnquiryRecord[] = [
-  {
-    id: 'enq-1',
-    leadCode: 'ENQ-1001',
-    name: 'Siddharth Nair',
-    phone: '+91 98450 33112',
-    email: 'siddharth.n@example.com',
-    subject: 'Executive Health Checkup Package',
-    message: 'Looking for full cardiac + metabolic screening for parents.',
-    leadSource: 'google',
-    leadStatus: 'interested',
-    assignedTo: 'Dr. Arjun Mehta, MD',
-    nextFollowUp: new Date(Date.now() + 86400_000).toISOString().split('T')[0],
-    createdAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
-    updatedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
-  },
-  {
-    id: 'enq-2',
-    leadCode: 'ENQ-1002',
-    name: 'Neha Deshpande',
-    phone: '+91 99002 66771',
-    subject: 'Laser Toning & Dermatology Consult',
-    message: 'Saw your Instagram reel — want to know package pricing.',
-    leadSource: 'instagram',
-    leadStatus: 'new',
-    assignedTo: 'Priya Nair',
-    createdAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
-    updatedAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
-  },
-  {
-    id: 'enq-3',
-    leadCode: 'ENQ-1003',
-    name: 'Rajeshwari Iyer',
-    phone: '+91 98804 11990',
-    subject: 'Post-Knee Replacement Physiotherapy',
-    message: 'Called clinic reception regarding 12-session home/clinic rehab.',
-    leadSource: 'phone',
-    leadStatus: 'follow_up',
-    assignedTo: 'Priya Nair',
-    nextFollowUp: new Date(Date.now() + 86400_000 * 2).toISOString().split('T')[0],
-    createdAt: new Date(Date.now() - 24 * 3600_000).toISOString(),
-    updatedAt: new Date(Date.now() - 12 * 3600_000).toISOString(),
-  },
-  {
-    id: 'enq-4',
-    leadCode: 'ENQ-1004',
-    name: 'Amitabh Joshi',
-    phone: '+91 97401 88223',
-    subject: 'Dental Implant Consultation',
-    message: 'Enquired via Facebook Lead Ad.',
-    leadSource: 'facebook',
-    leadStatus: 'converted',
-    assignedTo: 'Dr. Arjun Mehta, MD',
-    createdAt: new Date(Date.now() - 48 * 3600_000).toISOString(),
-    updatedAt: new Date(Date.now() - 24 * 3600_000).toISOString(),
-  },
-];
+const enquiries: EnquiryRecord[] = [];
 
 export function addPublicWebsiteEnquiry(params: {
   name: string;

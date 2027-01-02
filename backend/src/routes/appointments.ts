@@ -3,13 +3,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { hasPermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
-import { normalizeIndianPhone } from '../config/istTime.js';
+import { getTodayIST, normalizeIndianPhone } from '../config/istTime.js';
+import { deleteInSupabase } from '../config/db.js';
 import {
-  isWithinRetentionDays,
-  pruneOlderThanRetention,
   readLocalStore,
   writeLocalStore,
 } from '../config/localStore.js';
+import { syncAppointmentToSupabase } from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import {
   sendAppointmentCancellation,
@@ -17,6 +17,7 @@ import {
   sendAppointmentRescheduleNotice,
   type DispatchRecord,
 } from '../services/notifications.js';
+import { scheduleRemindersForAppointment } from '../services/whatsappScheduler.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { ensurePatientRecord } from './patients.js';
 import {
@@ -245,35 +246,17 @@ interface AppointmentsStoreData {
   dispatchLogs: DispatchRecord[];
 }
 
-function pruneFinishedAppointments(list: CrmAppointment[]): CrmAppointment[] {
-  return list.filter((a) => {
-    if (a.status === 'completed' || a.status === 'cancelled' || a.status === 'rejected') {
-      return isWithinRetentionDays(a.updatedAt);
-    }
-    return true;
-  });
-}
-
 const storedApts = readLocalStore<AppointmentsStoreData>('appointments', {
   appointments: [],
   doctorNotifications: [],
   dispatchLogs: [],
 });
 
-let appointments: CrmAppointment[] = pruneFinishedAppointments(storedApts.appointments);
-let doctorNotifications: DoctorNotification[] = pruneOlderThanRetention(
-  storedApts.doctorNotifications,
-  (n) => n.createdAt
-);
-let dispatchLogs: DispatchRecord[] = pruneOlderThanRetention(
-  storedApts.dispatchLogs,
-  (d) => d.createdAt
-);
+const appointments: CrmAppointment[] = storedApts.appointments;
+const doctorNotifications: DoctorNotification[] = storedApts.doctorNotifications;
+const dispatchLogs: DispatchRecord[] = storedApts.dispatchLogs;
 
 function persistAppointments(): void {
-  appointments = pruneFinishedAppointments(appointments);
-  doctorNotifications = pruneOlderThanRetention(doctorNotifications, (n) => n.createdAt);
-  dispatchLogs = pruneOlderThanRetention(dispatchLogs, (d) => d.createdAt);
   writeLocalStore<AppointmentsStoreData>('appointments', {
     appointments,
     doctorNotifications,
@@ -464,6 +447,140 @@ appointmentsRouter.post('/book', (req, res) => {
 // ============================================================================
 appointmentsRouter.use(requireAuth);
 
+const offlineBookSchema = z.object({
+  patientName: z.string().min(2, 'Patient name is required.'),
+  patientPhone: z.string().min(7, 'Valid phone number is required.'),
+  patientEmail: z.string().email().optional().or(z.literal('')),
+  specialty: z.string().min(2).default('Consultation'),
+  appointmentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/),
+  bookingChannel: z.enum(['phone', 'walk_in']).default('phone'),
+  notes: z.string().max(500).optional(),
+});
+
+appointmentsRouter.post('/offline-book', async (req: AuthenticatedRequest, res) => {
+  if (!req.user || !hasPermission(req.user.role, 'appointments:manage')) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const parsed = offlineBookSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid offline booking details.',
+    });
+    return;
+  }
+
+  const data = parsed.data;
+  const availability = generateAvailableSlotsForDate(data.appointmentDate);
+  if (!availability.isOpen) {
+    res.status(400).json({
+      error: availability.reason || 'Cannot book outside clinic working hours.',
+    });
+    return;
+  }
+
+  // Double-booking prevention across all active appointments
+  const conflict = appointments.find(
+    (a) =>
+      a.appointmentDate === data.appointmentDate &&
+      a.startTime === data.startTime &&
+      (a.status === 'pending_approval' || a.status === 'approved' || a.status === 'rescheduled')
+  );
+  const matchingSlot = availability.slots.find(
+    (s) => s.startTime === data.startTime && !s.booked
+  );
+  if (conflict || !matchingSlot) {
+    res.status(409).json({
+      error: conflict
+        ? `Double booking prevented: ${formatTime12h(data.startTime)} on ${data.appointmentDate} is already booked (${conflict.patientName}).`
+        : 'Selected slot is unavailable or outside working hours.',
+    });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const bookingId = `APT-${Math.floor(100000 + Math.random() * 900000)}`;
+  const appointment: CrmAppointment = {
+    id: crypto.randomUUID(),
+    bookingId,
+    patientName: data.patientName.trim(),
+    patientPhone: normalizeIndianPhone(data.patientPhone),
+    patientEmail: data.patientEmail || undefined,
+    specialty: data.specialty,
+    appointmentDate: data.appointmentDate,
+    startTime: matchingSlot.startTime,
+    endTime: matchingSlot.endTime,
+    durationMinutes: availability.durationMinutes,
+    visitType: 'in_person',
+    status: 'approved',
+    notes: data.notes || `${data.bookingChannel === 'walk_in' ? 'Walk-In' : 'Phone'} booking`,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await syncAppointmentToSupabase(appointment);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to save offline booking.',
+    });
+    return;
+  }
+
+  appointments.unshift(appointment);
+  persistAppointments();
+
+  ensurePatientRecord({
+    fullName: appointment.patientName,
+    phone: appointment.patientPhone,
+    email: appointment.patientEmail,
+    visitReason: appointment.notes || appointment.specialty,
+    source: `${data.bookingChannel === 'walk_in' ? 'Walk-In' : 'Phone'} Booking ${bookingId}`,
+  });
+
+  let queueEntry = null;
+  if (data.bookingChannel === 'walk_in' || data.appointmentDate === getTodayIST()) {
+    queueEntry = enqueueApprovedAppointment({
+      appointmentId: appointment.id,
+      patientName: appointment.patientName,
+      patientPhone: appointment.patientPhone,
+      specialty: appointment.specialty,
+      visitReason: appointment.notes || `${appointment.specialty} (${bookingId})`,
+    });
+  }
+
+  void scheduleRemindersForAppointment({
+    appointmentId: appointment.id,
+    bookingId: appointment.bookingId,
+    patientName: appointment.patientName,
+    patientPhone: appointment.patientPhone,
+    appointmentDate: appointment.appointmentDate,
+    startTime: appointment.startTime,
+  });
+
+  recordActivity({
+    userId: req.user.id,
+    actorName: req.user.fullName,
+    actorRole: req.user.role,
+    action: 'appointment.offline_booked',
+    resource: 'crm_appointments',
+    details: `Booked ${data.bookingChannel} slot ${bookingId} for ${appointment.patientName} on ${appointment.appointmentDate} at ${formatTime12h(appointment.startTime)}`,
+    ipAddress: req.ip || '127.0.0.1',
+  });
+
+  res.status(201).json({
+    appointment,
+    queueEntry,
+    message: `Booked ${bookingId} for ${appointment.patientName} at ${formatTime12h(
+      appointment.startTime
+    )}. Slot is now blocked online & visible in Calendar${
+      queueEntry ? ` and Walk-In Queue (${queueEntry.tokenCode})` : ''
+    }.`,
+  });
+});
+
 appointmentsRouter.get('/', (req: AuthenticatedRequest, res) => {
   if (!req.user || !hasPermission(req.user.role, 'appointments:read')) {
     res.status(403).json({ error: 'Forbidden' });
@@ -576,6 +693,15 @@ appointmentsRouter.post('/:id/approve', async (req: AuthenticatedRequest, res) =
     patientPhone: apt.patientPhone,
     specialty: apt.specialty,
     visitReason: apt.notes || `${apt.specialty} (${apt.bookingId})`,
+  });
+
+  void scheduleRemindersForAppointment({
+    appointmentId: apt.id,
+    bookingId: apt.bookingId,
+    patientName: apt.patientName,
+    patientPhone: apt.patientPhone,
+    appointmentDate: apt.appointmentDate,
+    startTime: apt.startTime,
   });
 
   recordActivity({
@@ -740,6 +866,15 @@ appointmentsRouter.post('/:id/reschedule', async (req: AuthenticatedRequest, res
   dispatchLogs.unshift(...dispatches);
   persistAppointments();
 
+  void scheduleRemindersForAppointment({
+    appointmentId: apt.id,
+    bookingId: apt.bookingId,
+    patientName: apt.patientName,
+    patientPhone: apt.patientPhone,
+    appointmentDate: apt.appointmentDate,
+    startTime: apt.startTime,
+  });
+
   recordActivity({
     userId: req.user.id,
     actorName: req.user.fullName,
@@ -852,6 +987,45 @@ appointmentsRouter.post('/:id/complete', (req: AuthenticatedRequest, res) => {
   res.json({
     appointment: apt,
     message: `Appointment ${apt.bookingId} (${apt.patientName}) marked completed.`,
+  });
+});
+
+// Delete an appointment & free its slot
+appointmentsRouter.delete('/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!req.user || !hasPermission(req.user.role, 'appointments:manage')) {
+    res.status(403).json({ error: 'Forbidden: missing appointments:manage permission' });
+    return;
+  }
+
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const idx = appointments.findIndex((a) => a.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Appointment not found.' });
+    return;
+  }
+
+  const [removed] = appointments.splice(idx, 1);
+  removeQueueEntryForAppointment(removed.id);
+  persistAppointments();
+  void deleteInSupabase('crm_appointments', { id: removed.id }).catch((e) =>
+    console.warn('[Supabase:appointment_delete]', e.message)
+  );
+
+  recordActivity({
+    userId: req.user.id,
+    actorName: req.user.fullName,
+    actorRole: req.user.role,
+    action: 'appointment.deleted',
+    resource: 'crm_appointments',
+    details: `Deleted appointment ${removed.bookingId} (${removed.patientName}, ${removed.appointmentDate} ${removed.startTime}) and freed slot.`,
+    ipAddress: req.ip || '127.0.0.1',
+  });
+
+  res.json({
+    deleted: true,
+    id: removed.id,
+    bookingId: removed.bookingId,
+    message: `Appointment ${removed.bookingId} deleted and slot freed.`,
   });
 });
 

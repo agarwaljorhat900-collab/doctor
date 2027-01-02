@@ -26,26 +26,15 @@ let indiaConfig = {
   ],
 };
 
-const abhaLinks = [
-  {
-    id: 'abdm-1',
-    patientName: 'Ananya Sharma',
-    abhaNumber: '91-4821-7734-1029',
-    abhaAddress: 'ananya.sharma@abdm',
-    phone: '+91 98451 22334',
-    consentStatus: 'granted',
-    linkedAt: new Date(Date.now() - 86400_000 * 5).toISOString(),
-  },
-  {
-    id: 'abdm-2',
-    patientName: 'Rohan Kulkarni',
-    abhaNumber: '91-3309-5512-8841',
-    abhaAddress: 'rohan.kulkarni@abdm',
-    phone: '+91 98802 55441',
-    consentStatus: 'granted',
-    linkedAt: new Date(Date.now() - 86400_000 * 2).toISOString(),
-  },
-];
+const abhaLinks: Array<{
+  id: string;
+  patientName: string;
+  abhaNumber: string;
+  abhaAddress: string;
+  phone: string;
+  consentStatus: string;
+  linkedAt: string;
+}> = [];
 
 indiaRouter.use(requireAuth);
 

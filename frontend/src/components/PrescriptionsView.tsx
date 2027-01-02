@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getTodayIST } from '../lib/istTime';
 import type { AuthUser, SpecialtyId } from '../types/clinic';
 
 interface MedicineItem {
@@ -116,11 +117,7 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
   const [labInput, setLabInput] = useState('');
   const [labTests, setLabTests] = useState<string[]>([]);
   const [advice, setAdvice] = useState('');
-  const [followUpDate, setFollowUpDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 7);
-    return d.toISOString().split('T')[0];
-  });
+  const [followUpDate, setFollowUpDate] = useState(() => getTodayIST(7));
 
   const [savedRx, setSavedRx] = useState<PrescriptionRecord | null>(null);
   const [aiQuery, setAiQuery] = useState('');

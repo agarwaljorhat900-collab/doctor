@@ -41,50 +41,8 @@ interface PharmacyStoreData {
   entries: PharmacyEntry[];
 }
 
-const defaultStock: MedicineStockItem[] = [
-  {
-    id: 'med-s1',
-    name: 'Augmentin 625 Duo',
-    genericName: 'Amoxicillin + Clavulanate',
-    batchNo: 'AUG-26A',
-    expiryDate: '2027-08-30',
-    stockQty: 84,
-    minStockAlert: 25,
-    purchasePrice: 145,
-    mrp: 205,
-    supplier: 'MedPlus Distributors',
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: 'med-s2',
-    name: 'Ketorol DT 10mg',
-    genericName: 'Ketorolac Tromethamine',
-    batchNo: 'KET-11C',
-    expiryDate: '2027-01-15',
-    stockQty: 14,
-    minStockAlert: 20,
-    purchasePrice: 48,
-    mrp: 72,
-    supplier: 'Apollo Pharma Supply',
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: 'med-s3',
-    name: 'Pan-D Capsule',
-    genericName: 'Pantoprazole + Domperidone',
-    batchNo: 'PAN-92B',
-    expiryDate: '2027-11-20',
-    stockQty: 110,
-    minStockAlert: 30,
-    purchasePrice: 130,
-    mrp: 190,
-    supplier: 'MedPlus Distributors',
-    updatedAt: new Date().toISOString(),
-  },
-];
-
 const storedPharmacy = readLocalStore<PharmacyStoreData>('pharmacy', {
-  stock: defaultStock,
+  stock: [],
   entries: [],
 });
 

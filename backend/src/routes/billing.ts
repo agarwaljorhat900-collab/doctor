@@ -3,12 +3,22 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requirePermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
-import { getMonthPrefixIST, getTodayIST, normalizeIndianPhone } from '../config/istTime.js';
+import { deleteInSupabase } from '../config/db.js';
 import {
-  pruneOlderThanRetention,
+  getMonthPrefixIST,
+  getTodayIST,
+  isSameDayIST,
+  isSameMonthIST,
+  normalizeIndianPhone,
+} from '../config/istTime.js';
+import {
   readLocalStore,
   writeLocalStore,
 } from '../config/localStore.js';
+import {
+  syncInvoiceToSupabase,
+  syncTransactionToSupabase,
+} from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const billingRouter = Router();
@@ -38,6 +48,7 @@ export interface PaymentTransaction {
 export interface InvoiceRecord {
   id: string;
   invoiceNumber: string;
+  visitId?: string;
   patientName: string;
   patientPhone: string;
   gstin: string;
@@ -54,26 +65,53 @@ export interface InvoiceRecord {
   issuedAt: string;
 }
 
+export interface BillingSettings {
+  defaultConsultationGstRate: number;
+  clinicGstin: string;
+}
+
 interface BillingStoreData {
   invoices: InvoiceRecord[];
   transactions: PaymentTransaction[];
+  settings?: BillingSettings;
 }
 
 const storedBilling = readLocalStore<BillingStoreData>('billing', {
   invoices: [],
   transactions: [],
+  settings: { defaultConsultationGstRate: 0, clinicGstin: '' },
 });
 
-let invoices: InvoiceRecord[] = pruneOlderThanRetention(storedBilling.invoices, (i) => i.issuedAt);
-let transactions: PaymentTransaction[] = pruneOlderThanRetention(
-  storedBilling.transactions,
-  (t) => t.createdAt
-);
+const invoices: InvoiceRecord[] = storedBilling.invoices;
+const transactions: PaymentTransaction[] = storedBilling.transactions;
+
+export function getInvoicesSnapshot(): InvoiceRecord[] {
+  return invoices;
+}
+const billingSettings: BillingSettings = storedBilling.settings ?? {
+  defaultConsultationGstRate: 0,
+  clinicGstin: '',
+};
 
 function persistBilling() {
-  invoices = pruneOlderThanRetention(invoices, (i) => i.issuedAt);
-  transactions = pruneOlderThanRetention(transactions, (t) => t.createdAt);
-  writeLocalStore<BillingStoreData>('billing', { invoices, transactions });
+  writeLocalStore<BillingStoreData>('billing', {
+    invoices,
+    transactions,
+    settings: billingSettings,
+  });
+}
+
+function generateUniqueInvoiceNumber(): string {
+  const year = getTodayIST().slice(0, 4);
+  const prefix = `INV-${year}-`;
+  let maxSeq = 0;
+  for (const inv of invoices) {
+    if (inv.invoiceNumber.startsWith(prefix)) {
+      const seq = Number(inv.invoiceNumber.slice(prefix.length));
+      if (!Number.isNaN(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
 }
 
 function computeRevenueSummary() {
@@ -81,11 +119,11 @@ function computeRevenueSummary() {
   const monthPrefix = getMonthPrefixIST();
 
   const dailyCollection = transactions
-    .filter((t) => t.txType === 'payment' && t.createdAt.startsWith(todayStr))
+    .filter((t) => t.txType === 'payment' && isSameDayIST(t.createdAt, todayStr))
     .reduce((sum, t) => sum + t.amount, 0);
 
   const monthlyCollection = transactions
-    .filter((t) => t.txType === 'payment' && t.createdAt.startsWith(monthPrefix))
+    .filter((t) => t.txType === 'payment' && isSameMonthIST(t.createdAt, monthPrefix))
     .reduce((sum, t) => sum + t.amount, 0);
 
   const totalRefunds = transactions
@@ -117,25 +155,33 @@ function computeRevenueSummary() {
 }
 
 export function createWalkinVisitBill(params: {
+  visitId?: string;
   patientName: string;
   patientPhone: string;
   visitReason: string;
   amount?: number;
+  gstRate?: number;
 }): InvoiceRecord {
+  if (params.visitId) {
+    const existing = invoices.find((i) => i.visitId === params.visitId);
+    if (existing) return existing;
+  }
+
   const unitPrice = params.amount && params.amount > 0 ? params.amount : 600;
-  const gstRate = 5;
+  const gstRate = params.gstRate ?? billingSettings.defaultConsultationGstRate ?? 0;
   const gstAmount = Number(((unitPrice * gstRate) / 100).toFixed(2));
   const totalAmount = Number((unitPrice + gstAmount).toFixed(2));
-  const invoiceNumber = `INV-2026-${String(101 + invoices.length).padStart(4, '0')}`;
+  const invoiceNumber = generateUniqueInvoiceNumber();
   const created: InvoiceRecord = {
     id: crypto.randomUUID(),
     invoiceNumber,
+    visitId: params.visitId,
     patientName: params.patientName.trim(),
     patientPhone: normalizeIndianPhone(params.patientPhone),
-    gstin: '29AABCA1234F1Z5',
+    gstin: billingSettings.clinicGstin || '',
     items: [
       {
-        description: params.visitReason || 'Dental Consultation & Checkup',
+        description: params.visitReason || 'OPD Consultation',
         qty: 1,
         unitPrice,
       },
@@ -153,6 +199,7 @@ export function createWalkinVisitBill(params: {
   };
   invoices.unshift(created);
   persistBilling();
+  void syncInvoiceToSupabase(created).catch((e) => console.warn('[Supabase:invoice]', e.message));
   return created;
 }
 
@@ -168,7 +215,7 @@ export function getTodaysPatientsLog() {
   const todayStr = getTodayIST();
   const paidTodayTxByInvoice = new Map<string, PaymentTransaction>();
   for (const tx of transactions) {
-    if (tx.txType === 'payment' && tx.createdAt.startsWith(todayStr)) {
+    if (tx.txType === 'payment' && isSameDayIST(tx.createdAt, todayStr)) {
       if (!paidTodayTxByInvoice.has(tx.invoiceId)) {
         paidTodayTxByInvoice.set(tx.invoiceId, tx);
       }
@@ -176,7 +223,7 @@ export function getTodaysPatientsLog() {
   }
 
   return invoices
-    .filter((inv) => inv.issuedAt.startsWith(todayStr) && inv.paidAmount > 0)
+    .filter((inv) => isSameDayIST(inv.issuedAt, todayStr) && inv.paidAmount > 0)
     .map((inv) => {
       const tx = paidTodayTxByInvoice.get(inv.id);
       return {
@@ -203,8 +250,34 @@ billingRouter.get('/', requirePermission('billing:read'), (_req, res) => {
   res.json({
     invoices,
     transactions,
+    settings: billingSettings,
     summary: computeRevenueSummary(),
   });
+});
+
+billingRouter.put('/settings', requirePermission('billing:manage'), (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    defaultConsultationGstRate: z.coerce.number().min(0).max(28),
+    clinicGstin: z.string().max(20).optional().default(''),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid GST rate (0-28%) is required.' });
+    return;
+  }
+  billingSettings.defaultConsultationGstRate = parsed.data.defaultConsultationGstRate;
+  billingSettings.clinicGstin = parsed.data.clinicGstin;
+  persistBilling();
+  recordActivity({
+    userId: req.user!.id,
+    actorName: req.user!.fullName,
+    actorRole: req.user!.role,
+    action: 'billing.settings_updated',
+    resource: 'billing_settings',
+    details: `Updated default consultation GST rate to ${billingSettings.defaultConsultationGstRate}%`,
+    ipAddress: req.ip || '127.0.0.1',
+  });
+  res.json({ settings: billingSettings, message: 'Billing GST settings saved.' });
 });
 
 billingRouter.get('/today-patients', requirePermission('billing:read'), (_req, res) => {
@@ -232,7 +305,7 @@ const createInvoiceSchema = z.object({
     )
     .min(1),
   discountAmount: z.coerce.number().min(0).default(0),
-  gstRate: z.coerce.number().min(0).max(28).default(5),
+  gstRate: z.coerce.number().min(0).max(28).default(0),
   paymentMethod: z.enum(['upi', 'cash', 'card', 'net_banking', 'insurance']).optional(),
   markPaid: z.boolean().default(false),
 });
@@ -251,7 +324,7 @@ billingRouter.post('/invoices', requirePermission('billing:manage'), (req: Authe
   const gstAmount = Number(((taxable * d.gstRate) / 100).toFixed(2));
   const totalAmount = Number((taxable + gstAmount).toFixed(2));
 
-  const invoiceNumber = `INV-2026-${String(101 + invoices.length).padStart(4, '0')}`;
+  const invoiceNumber = generateUniqueInvoiceNumber();
   const now = new Date().toISOString();
   const isPaid = d.markPaid && Boolean(d.paymentMethod);
 
@@ -277,7 +350,7 @@ billingRouter.post('/invoices', requirePermission('billing:manage'), (req: Authe
   invoices.unshift(created);
 
   if (isPaid && d.paymentMethod) {
-    transactions.unshift({
+    const tx: PaymentTransaction = {
       id: crypto.randomUUID(),
       invoiceId: created.id,
       invoiceNumber,
@@ -289,10 +362,17 @@ billingRouter.post('/invoices', requirePermission('billing:manage'), (req: Authe
       note: 'Collected at invoice creation',
       createdBy: req.user!.fullName,
       createdAt: now,
-    });
+    };
+    transactions.unshift(tx);
+    void syncTransactionToSupabase(tx).catch((e) =>
+      console.warn('[Supabase:billing_tx]', e.message)
+    );
   }
 
   persistBilling();
+  void syncInvoiceToSupabase(created).catch((e) =>
+    console.warn('[Supabase:billing_invoice]', e.message)
+  );
 
   recordActivity({
     userId: req.user!.id,
@@ -336,7 +416,7 @@ billingRouter.post('/invoices/:id/pay', requirePermission('billing:manage'), (re
   inv.paymentMethod = parsed.data.method;
   inv.status = inv.paidAmount >= inv.totalAmount ? 'paid' : 'partial';
 
-  transactions.unshift({
+  const payTx: PaymentTransaction = {
     id: crypto.randomUUID(),
     invoiceId: inv.id,
     invoiceNumber: inv.invoiceNumber,
@@ -350,8 +430,15 @@ billingRouter.post('/invoices/:id/pay', requirePermission('billing:manage'), (re
     note: 'Invoice settlement',
     createdBy: req.user!.fullName,
     createdAt: new Date().toISOString(),
-  });
+  };
+  transactions.unshift(payTx);
   persistBilling();
+  void syncInvoiceToSupabase(inv).catch((e) =>
+    console.warn('[Supabase:billing_invoice]', e.message)
+  );
+  void syncTransactionToSupabase(payTx).catch((e) =>
+    console.warn('[Supabase:billing_tx]', e.message)
+  );
 
   res.json({
     invoice: inv,
@@ -420,3 +507,52 @@ billingRouter.post('/invoices/:id/refund', requirePermission('billing:manage'), 
     message: `Refunded ₹${parsed.data.amount} on ${inv.invoiceNumber}.`,
   });
 });
+
+// Delete an unpaid invoice (admin or doctor only)
+billingRouter.delete(
+  '/invoices/:id',
+  requirePermission('billing:manage'),
+  async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== 'admin' && req.user?.role !== 'doctor') {
+      res.status(403).json({ error: 'Only an admin or doctor can delete invoices.' });
+      return;
+    }
+
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const idx = invoices.findIndex((item) => item.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+
+    const inv = invoices[idx];
+    if (inv.paidAmount > 0 || inv.status !== 'pending') {
+      res.status(409).json({
+        error: 'Only unpaid invoices can be deleted. Use Refund/Cancel for paid or partial invoices.',
+      });
+      return;
+    }
+
+    invoices.splice(idx, 1);
+    persistBilling();
+    await deleteInSupabase('invoices', { id: inv.id });
+
+    recordActivity({
+      userId: req.user.id,
+      actorName: req.user.fullName,
+      actorRole: req.user.role,
+      action: 'billing.invoice_deleted',
+      resource: 'invoices',
+      details: `Deleted unpaid invoice ${inv.invoiceNumber} (${inv.patientName}, ₹${inv.totalAmount})`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    res.json({
+      deleted: true,
+      id: inv.id,
+      invoices,
+      summary: computeRevenueSummary(),
+      message: `Deleted unpaid invoice ${inv.invoiceNumber}.`,
+    });
+  }
+);

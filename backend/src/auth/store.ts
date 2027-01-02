@@ -37,7 +37,6 @@ export interface OtpChallenge {
   email: string;
   purpose: 'login_otp' | 'forgot_password' | 'two_factor';
   codeHash: string;
-  devPlainCode: string; // Exposed only in non-production responses for local testing
   attempts: number;
   expiresAt: string;
   consumedAt: string | null;
@@ -68,102 +67,25 @@ export interface ActivityLogEntry {
   createdAt: string;
 }
 
-// Seeded users with scrypt-encrypted passwords (default demo password: "Password@123")
-const DEFAULT_SEED_PASSWORD = 'Password@123';
+export const INITIAL_ADMIN_EMAIL = 'agarwaljorhat.900@gmail.com';
 
 const users: StoredUser[] = [
   {
     id: '00000000-0000-0000-0000-000000000001',
-    email: 'admin@curaos.health',
-    fullName: 'Aarav Kapoor',
+    email: INITIAL_ADMIN_EMAIL,
+    fullName: 'Clinic Administrator',
     role: 'admin',
-    passwordHash: hashPassword(DEFAULT_SEED_PASSWORD),
+    passwordHash: '', // Set privately via Supabase Auth invite / password reset link
     twoFactorEnabled: false,
-    passwordUpdatedAt: new Date(Date.now() - 10 * 86400_000).toISOString(),
-    specialtyTitle: 'Clinic Administrator',
-  },
-  {
-    id: '00000000-0000-0000-0000-000000000002',
-    email: 'doctor@curaos.health',
-    fullName: 'Dr. Arjun Mehta',
-    role: 'doctor',
-    passwordHash: hashPassword(DEFAULT_SEED_PASSWORD),
-    twoFactorEnabled: false,
-    passwordUpdatedAt: new Date(Date.now() - 14 * 86400_000).toISOString(),
-    specialtyTitle: 'Senior Consultant Physician',
-  },
-  {
-    id: '00000000-0000-0000-0000-000000000003',
-    email: 'receptionist@curaos.health',
-    fullName: 'Priya Nair',
-    role: 'receptionist',
-    passwordHash: hashPassword(DEFAULT_SEED_PASSWORD),
-    twoFactorEnabled: false,
-    passwordUpdatedAt: new Date(Date.now() - 21 * 86400_000).toISOString(),
-    specialtyTitle: 'Front Desk Coordinator',
-  },
-  {
-    id: '00000000-0000-0000-0000-000000000004',
-    email: 'assistant@curaos.health',
-    fullName: 'Rohan Verma',
-    role: 'assistant',
-    passwordHash: hashPassword(DEFAULT_SEED_PASSWORD),
-    twoFactorEnabled: false,
-    passwordUpdatedAt: new Date(Date.now() - 7 * 86400_000).toISOString(),
-    specialtyTitle: 'Clinical Nursing Assistant',
-  },
-  {
-    id: '00000000-0000-0000-0000-000000000005',
-    email: 'agarwaljorhat.900@gmail.com',
-    fullName: 'Dr. Agarwal (Demo Owner)',
-    role: 'admin',
-    passwordHash: hashPassword(DEFAULT_SEED_PASSWORD),
-    twoFactorEnabled: false,
-    passwordUpdatedAt: new Date(Date.now() - 1 * 86400_000).toISOString(),
+    passwordUpdatedAt: '',
     specialtyTitle: 'Clinic Owner & Admin',
   },
 ];
 
 const sessions: StoredSession[] = [];
 const otpChallenges: OtpChallenge[] = [];
-const loginHistory: LoginHistoryEntry[] = [
-  {
-    id: crypto.randomUUID(),
-    userId: '00000000-0000-0000-0000-000000000002',
-    email: 'doctor@curaos.health',
-    role: 'doctor',
-    status: 'success',
-    method: 'password',
-    ipAddress: '103.21.58.14',
-    deviceLabel: 'Chrome on macOS',
-    createdAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
-  },
-  {
-    id: crypto.randomUUID(),
-    userId: '00000000-0000-0000-0000-000000000003',
-    email: 'receptionist@curaos.health',
-    role: 'receptionist',
-    status: 'success',
-    method: 'otp',
-    ipAddress: '103.21.58.19',
-    deviceLabel: 'Safari on iPadOS',
-    createdAt: new Date(Date.now() - 6 * 3600_000).toISOString(),
-  },
-];
-
-const activityLogs: ActivityLogEntry[] = [
-  {
-    id: crypto.randomUUID(),
-    userId: '00000000-0000-0000-0000-000000000001',
-    actorName: 'Aarav Kapoor',
-    actorRole: 'admin',
-    action: 'rbac.policy_initialized',
-    resource: 'role_permissions',
-    details: 'Initialized 4 clinical RBAC roles (Admin, Doctor, Receptionist, Assistant)',
-    ipAddress: '127.0.0.1',
-    createdAt: new Date(Date.now() - 24 * 3600_000).toISOString(),
-  },
-];
+const loginHistory: LoginHistoryEntry[] = [];
+const activityLogs: ActivityLogEntry[] = [];
 
 export function parseDeviceLabel(userAgent?: string): string {
   if (!userAgent) return 'Web Browser';
@@ -251,7 +173,6 @@ export function createOtpChallenge(
     email: email.trim().toLowerCase(),
     purpose,
     codeHash: sha256(code),
-    devPlainCode: code,
     attempts: 0,
     expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
     consumedAt: null,
@@ -380,6 +301,34 @@ export function serializeUser(user: StoredUser) {
     passwordUpdatedAt: user.passwordUpdatedAt,
     permissions: ROLE_DEFINITIONS[user.role].permissions,
   };
+}
+
+export function registerStaffUser(params: {
+  email: string;
+  fullName: string;
+  role: UserRole;
+  specialtyTitle?: string;
+}): StoredUser {
+  const normalized = params.email.trim().toLowerCase();
+  const existing = findUserByEmail(normalized);
+  if (existing) {
+    existing.role = params.role;
+    existing.fullName = params.fullName.trim();
+    if (params.specialtyTitle) existing.specialtyTitle = params.specialtyTitle;
+    return existing;
+  }
+  const created: StoredUser = {
+    id: crypto.randomUUID(),
+    email: normalized,
+    fullName: params.fullName.trim(),
+    role: params.role,
+    passwordHash: '', // Set privately via Supabase Auth invite link
+    twoFactorEnabled: false,
+    passwordUpdatedAt: '',
+    specialtyTitle: params.specialtyTitle || ROLE_DEFINITIONS[params.role].label,
+  };
+  users.push(created);
+  return created;
 }
 
 export { verifyPassword };

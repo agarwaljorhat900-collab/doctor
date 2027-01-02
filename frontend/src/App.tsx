@@ -4,6 +4,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DashboardSkeleton } from './components/UiPrimitives';
 import { apiFetch, checkApiHealth } from './lib/api';
+import { supabase } from './lib/supabase';
 import type { AppLanguage } from './lib/indiaSupport';
 import type { AuthUser, Clinic, NavSectionId } from './types/clinic';
 
@@ -98,7 +99,10 @@ const ViewLoader = () => <DashboardSkeleton />;
 
 export function App() {
   const [session, setSession] = useState<SessionState | null>(null);
-  const [showStaffAuth, setShowStaffAuth] = useState(false);
+  const [showStaffAuth, setShowStaffAuth] = useState(() => {
+    const h = window.location.hash;
+    return h.includes('type=recovery') || h.includes('type=invite') || h.includes('access_token=');
+  });
   const [showPatientPortal, setShowPatientPortal] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
@@ -124,6 +128,18 @@ export function App() {
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setShowStaffAuth(true);
+      }
+    });
+    return () => {
+      sub.subscription.unsubscribe();
     };
   }, []);
 

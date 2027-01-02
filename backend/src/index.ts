@@ -1,10 +1,12 @@
 import express from 'express';
 import morgan from 'morgan';
 import { env } from './config/env.js';
+import { hydrateClinicDataFromSupabase } from './config/supabaseHydrate.js';
+import { startWhatsAppReminderScheduler } from './services/whatsappScheduler.js';
 import { apiRateLimiter, authRateLimiter, corsMiddleware, securityHelmet } from './middleware/security.js';
-import { appointmentsRouter } from './routes/appointments.js';
+import { appointmentsRouter, getAppointmentsSnapshot } from './routes/appointments.js';
 import { authRouter } from './routes/auth.js';
-import { billingRouter } from './routes/billing.js';
+import { billingRouter, getBillingSnapshot } from './routes/billing.js';
 import { clinicsRouter } from './routes/clinics.js';
 import { crmAutomationRouter } from './routes/crmAutomation.js';
 import { doctorPortalRouter } from './routes/doctorPortal.js';
@@ -16,14 +18,14 @@ import { healthRouter } from './routes/health.js';
 import { indiaRouter } from './routes/india.js';
 import { laboratoryRouter } from './routes/laboratory.js';
 import { patientPortalRouter } from './routes/patientPortal.js';
-import { patientsRouter } from './routes/patients.js';
+import { getPatientsSnapshot, patientsRouter } from './routes/patients.js';
 import { pharmacyRouter } from './routes/pharmacy.js';
-import { prescriptionsRouter } from './routes/prescriptions.js';
+import { getPrescriptionsSnapshot, prescriptionsRouter } from './routes/prescriptions.js';
 import { publicRouter } from './routes/public.js';
 import { reportsRouter } from './routes/reports.js';
 import { securityComplianceRouter } from './routes/securityCompliance.js';
 import { smsRouter } from './routes/sms.js';
-import { walkinQueueRouter } from './routes/walkinQueue.js';
+import { getWalkinSnapshot, walkinQueueRouter } from './routes/walkinQueue.js';
 import { whatsappRouter } from './routes/whatsapp.js';
 
 const app = express();
@@ -86,8 +88,27 @@ app.use(
   }
 );
 
-app.listen(env.PORT, () => {
-  console.log(
-    `[CuraOS API] running on http://localhost:${env.PORT} (${env.NODE_ENV}, supabase=${env.isSupabaseConfigured ? 'connected' : 'demo-fallback'})`
-  );
-});
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(env.PORT, () => {
+    console.log(
+      `[CuraOS API] running on port ${env.PORT} (${env.NODE_ENV}, supabase=${env.isSupabaseConfigured ? 'connected' : 'demo-fallback'})`
+    );
+    const billingSnap = getBillingSnapshot();
+    void hydrateClinicDataFromSupabase({
+      patients: getPatientsSnapshot(),
+      appointments: getAppointmentsSnapshot(),
+      walkins: getWalkinSnapshot().items,
+      invoices: billingSnap.invoices,
+      transactions: billingSnap.transactions,
+      prescriptions: getPrescriptionsSnapshot(),
+    })
+      .then(() => {
+        startWhatsAppReminderScheduler();
+      })
+      .catch((err) => {
+        console.error('[Supabase Hydration Error]', err instanceof Error ? err.message : err);
+      });
+  });
+}
+
+export default app;

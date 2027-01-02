@@ -18,7 +18,7 @@ export async function apiFetch<T>(
     ...rest,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : { Authorization: 'Bearer demo-session-token' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
   });

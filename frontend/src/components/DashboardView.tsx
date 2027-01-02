@@ -16,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getTodayIST, isSameDayIST } from '../lib/istTime';
 import type { Clinic, NavSectionId } from '../types/clinic';
 import { DashboardSkeleton, EmptyStateCard } from './UiPrimitives';
 
@@ -84,7 +85,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   useEffect(() => {
     setLoading(true);
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayIST();
 
     Promise.all([
       apiFetch<{
@@ -115,7 +116,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         setNotifications((aptRes.notifications || []).slice(0, 5));
 
         setRecentPatients(patRes.patients.slice(0, 5));
-        const newToday = patRes.patients.filter((p) => p.createdAt.startsWith(todayStr)).length;
+        const newToday = patRes.patients.filter((p) => isSameDayIST(p.createdAt, todayStr)).length;
         setNewPatientsCount(newToday);
         setPatientsTodayCount(todayPatRes.count + activeApts.filter((a) => a.appointmentDate === todayStr).length);
 

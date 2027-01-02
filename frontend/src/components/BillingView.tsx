@@ -10,6 +10,7 @@ import {
   Plus,
   QrCode,
   RotateCcw,
+  Trash2,
   Wallet,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -69,12 +70,13 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
 
   // Create invoice state
   const [patientName, setPatientName] = useState('');
-  const [patientPhone, setPatientPhone] = useState('+91 7002916522');
-  const [gstin, setGstin] = useState('29AABCA1234F1Z5');
-  const [serviceDesc, setServiceDesc] = useState('Specialist OPD Consultation');
-  const [unitPrice, setUnitPrice] = useState(800);
+  const [patientPhone, setPatientPhone] = useState('');
+  const [gstin, setGstin] = useState('');
+  const [items, setItems] = useState<Array<{ description: string; qty: number; unitPrice: number }>>([
+    { description: 'Consultation Fee', qty: 1, unitPrice: 600 },
+  ]);
   const [discountAmount, setDiscountAmount] = useState(0);
-  const [gstRate, setGstRate] = useState(5);
+  const [gstRate, setGstRate] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
   const [markPaid, setMarkPaid] = useState(true);
 
@@ -88,11 +90,16 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
       const res = await apiFetch<{
         invoices: InvoiceRecord[];
         transactions: PaymentTx[];
+        settings?: { defaultConsultationGstRate: number; clinicGstin: string };
         summary: RevenueSummary;
       }>('/billing', { token });
       setInvoices(res.invoices);
       setTransactions(res.transactions);
       setSummary(res.summary);
+      if (res.settings) {
+        setGstRate(res.settings.defaultConsultationGstRate ?? 0);
+        if (res.settings.clinicGstin) setGstin(res.settings.clinicGstin);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load billing data.');
     }
@@ -114,7 +121,11 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
           patientName,
           patientPhone,
           gstin,
-          items: [{ description: serviceDesc, qty: 1, unitPrice: Number(unitPrice) }],
+          items: items.map((it) => ({
+            description: it.description,
+            qty: Number(it.qty),
+            unitPrice: Number(it.unitPrice),
+          })),
           discountAmount: Number(discountAmount),
           gstRate: Number(gstRate),
           paymentMethod,
@@ -122,6 +133,8 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
         }),
       });
       setFeedback(res.message);
+      setPatientName('');
+      setPatientPhone('');
       setTab('invoices');
       await loadAll();
     } catch (err) {
@@ -138,6 +151,28 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
     });
     setFeedback(res.message);
     await loadAll();
+  };
+
+  const handleDeleteInvoice = async (inv: InvoiceRecord) => {
+    if (
+      !window.confirm(
+        `Delete unpaid invoice ${inv.invoiceNumber} for ${inv.patientName} (₹${inv.totalAmount})?`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>(`/billing/invoices/${inv.id}`, {
+        method: 'DELETE',
+        token,
+      });
+      setFeedback(res.message);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete invoice.');
+    }
   };
 
   const handleRefund = async (inv: InvoiceRecord) => {
@@ -330,9 +365,33 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
                     {inv.status}
                   </span>
                 </div>
-                <div className="text-xs text-slate-600">
-                  Total: <strong>₹{inv.totalAmount}</strong> (Subtotal ₹{inv.subtotal} · Discount ₹
-                  {inv.discountAmount} · GST {inv.gstRate}% ₹{inv.gstAmount})
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1 text-[11px] bg-slate-50 rounded-xl p-2.5">
+                  <div>
+                    <div className="text-slate-400">Fee</div>
+                    <div className="font-semibold text-slate-800">₹{inv.subtotal}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Discount</div>
+                    <div className="font-semibold text-slate-800">₹{inv.discountAmount}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Tax ({inv.gstRate}%)</div>
+                    <div className="font-semibold text-slate-800">₹{inv.gstAmount}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Total</div>
+                    <div className="font-semibold text-slate-900">₹{inv.totalAmount}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Paid</div>
+                    <div className="font-semibold text-emerald-700">₹{inv.paidAmount}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Balance</div>
+                    <div className="font-semibold text-amber-700">
+                      ₹{Math.max(0, Number((inv.totalAmount - inv.paidAmount).toFixed(2)))}
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -383,6 +442,18 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
                     <RotateCcw className="h-3.5 w-3.5" /> Refund
                   </button>
                 )}
+                {(user.role === 'doctor' || user.role === 'admin') &&
+                  inv.status === 'pending' &&
+                  inv.paidAmount === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteInvoice(inv)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                      title="Delete unpaid invoice"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </button>
+                  )}
               </div>
             </div>
           ))}
@@ -446,24 +517,74 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
               className="rounded-xl border border-slate-200 px-3 py-2 font-mono-code"
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-            <input
-              type="text"
-              required
-              value={serviceDesc}
-              onChange={(e) => setServiceDesc(e.target.value)}
-              placeholder="Service Description"
-              className="sm:col-span-2 rounded-xl border border-slate-200 px-3 py-2"
-            />
-            <input
-              type="number"
-              min={0}
-              required
-              value={unitPrice}
-              onChange={(e) => setUnitPrice(Number(e.target.value))}
-              placeholder="Amount"
-              className="rounded-xl border border-slate-200 px-3 py-2"
-            />
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700">Itemised Services</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setItems((prev) => [...prev, { description: '', qty: 1, unitPrice: 0 }])
+                }
+                className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+              >
+                + Add Service
+              </button>
+            </div>
+            {items.map((item, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+                <input
+                  type="text"
+                  required
+                  value={item.description}
+                  onChange={(e) =>
+                    setItems((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row))
+                    )
+                  }
+                  placeholder="Service Description"
+                  className="sm:col-span-6 rounded-xl border border-slate-200 px-3 py-2"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={item.qty}
+                  onChange={(e) =>
+                    setItems((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, qty: Number(e.target.value) } : row))
+                    )
+                  }
+                  placeholder="Qty"
+                  className="sm:col-span-2 rounded-xl border border-slate-200 px-3 py-2"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={item.unitPrice}
+                  onChange={(e) =>
+                    setItems((prev) =>
+                      prev.map((row, i) =>
+                        i === idx ? { ...row, unitPrice: Number(e.target.value) } : row
+                      )
+                    )
+                  }
+                  placeholder="Fee (₹)"
+                  className="sm:col-span-3 rounded-xl border border-slate-200 px-3 py-2"
+                />
+                {items.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                    className="sm:col-span-1 text-rose-600 hover:underline text-xs cursor-pointer"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <input
               type="number"
               min={0}

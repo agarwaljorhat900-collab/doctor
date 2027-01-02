@@ -25,22 +25,7 @@ export interface LabTestOrder {
   updatedAt: string;
 }
 
-const storedOrders = readLocalStore<LabTestOrder[]>('laboratory', [
-  {
-    id: 'lab-1',
-    orderNumber: 'LAB-1001',
-    patientName: 'Priya Verma',
-    patientPhone: '+91 9845211009',
-    testName: 'CBCT Dental 3D Scan + Digital OPG',
-    sampleType: 'Imaging / Digital Scan',
-    fee: 1400,
-    status: 'sample_collected',
-    findings: '',
-    reportFileName: '',
-    bookedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-]);
+const storedOrders = readLocalStore<LabTestOrder[]>('laboratory', []);
 
 const labOrders: LabTestOrder[] = storedOrders;
 

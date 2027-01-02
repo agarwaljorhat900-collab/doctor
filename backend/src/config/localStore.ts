@@ -2,8 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
-export const RETENTION_DAYS = 7;
-const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -33,23 +31,17 @@ export function writeLocalStore<T>(name: string, data: T): void {
   }
 }
 
-export function isWithinRetentionDays(isoTimestamp?: string | null, days = RETENTION_DAYS): boolean {
-  if (!isoTimestamp) return true;
-  const ts = Date.parse(isoTimestamp);
-  if (Number.isNaN(ts)) return true;
-  const maxAgeMs = days * 24 * 60 * 60 * 1000;
-  return Date.now() - ts <= maxAgeMs;
+/**
+ * 7-day auto-delete has been permanently removed.
+ * All clinic, patient, appointment, and billing records are retained indefinitely.
+ */
+export function isWithinRetentionDays(_isoTimestamp?: string | null): boolean {
+  return true;
 }
 
 export function pruneOlderThanRetention<T>(
   items: T[],
-  getTimestamp: (item: T) => string | null | undefined
+  _getTimestamp?: (item: T) => string | null | undefined
 ): T[] {
-  const cutoff = Date.now() - RETENTION_MS;
-  return items.filter((item) => {
-    const raw = getTimestamp(item);
-    if (!raw) return true;
-    const ts = Date.parse(raw);
-    return Number.isNaN(ts) || ts >= cutoff;
-  });
+  return items;
 }

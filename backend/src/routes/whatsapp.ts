@@ -5,6 +5,10 @@ import { hasPermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
+import {
+  listScheduledReminders,
+  processDueWhatsAppReminders,
+} from '../services/whatsappScheduler.js';
 
 export const whatsappRouter = Router();
 
@@ -38,7 +42,7 @@ export interface WhatsAppDispatchLog {
   recipientName: string;
   recipientPhone: string;
   renderedMessage: string;
-  status: 'sent' | 'skipped_disabled';
+  status: 'sent' | 'failed' | 'skipped_disabled';
   provider: string;
   providerMessageId: string;
   triggeredBy: 'auto' | 'manual';
@@ -210,7 +214,8 @@ export async function dispatchWhatsAppAutomation(params: {
 
   const waToken = process.env.WHATSAPP_TOKEN;
   const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  let providerMessageId = `wamid.cloud_${crypto.randomBytes(6).toString('hex')}`;
+  let providerMessageId = '';
+  let apiSucceeded = false;
 
   if (waToken && waPhoneId) {
     try {
@@ -229,10 +234,11 @@ export async function dispatchWhatsAppAutomation(params: {
       });
       if (resp.ok) {
         const json = (await resp.json()) as { messages?: Array<{ id: string }> };
-        providerMessageId = json.messages?.[0]?.id ?? providerMessageId;
+        providerMessageId = json.messages?.[0]?.id ?? `wamid_${crypto.randomBytes(6).toString('hex')}`;
+        apiSucceeded = true;
       }
     } catch {
-      // Cloud fallback in local dev
+      apiSucceeded = false;
     }
   }
 
@@ -243,9 +249,9 @@ export async function dispatchWhatsAppAutomation(params: {
     recipientName: params.recipientName,
     recipientPhone: params.recipientPhone,
     renderedMessage,
-    status: 'sent',
-    provider: waToken ? 'WhatsApp Cloud API (Live)' : 'WhatsApp Cloud API (Sandbox)',
-    providerMessageId,
+    status: apiSucceeded ? 'sent' : 'failed',
+    provider: apiSucceeded ? 'WhatsApp Cloud API (Live)' : 'WhatsApp Cloud API (Not Configured / Failed)',
+    providerMessageId: apiSucceeded ? providerMessageId : 'not_sent',
     triggeredBy: params.triggeredBy ?? 'auto',
     createdAt: new Date().toISOString(),
   };
@@ -254,6 +260,24 @@ export async function dispatchWhatsAppAutomation(params: {
 }
 
 whatsappRouter.use(requireAuth);
+
+whatsappRouter.get('/reminders', (_req, res) => {
+  res.json({
+    reminders: listScheduledReminders().slice(0, 60),
+    cloudApiConnected: Boolean(
+      process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
+    ),
+  });
+});
+
+whatsappRouter.post('/reminders/run', async (_req, res) => {
+  const result = await processDueWhatsAppReminders();
+  res.json({
+    ...result,
+    reminders: listScheduledReminders().slice(0, 60),
+    message: `Processed ${result.processed} due reminder(s): ${result.sent} sent, ${result.failed} failed.`,
+  });
+});
 
 whatsappRouter.get('/templates', (_req, res) => {
   res.json({

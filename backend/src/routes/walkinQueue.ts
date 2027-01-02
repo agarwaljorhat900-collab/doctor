@@ -8,11 +8,12 @@ import {
   normalizeIndianPhone,
   phoneLast10,
 } from '../config/istTime.js';
+import { deleteInSupabase } from '../config/db.js';
 import {
-  pruneOlderThanRetention,
   readLocalStore,
   writeLocalStore,
 } from '../config/localStore.js';
+import { syncWalkinToSupabase } from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import { markAppointmentCompletedById } from './appointments.js';
 import { createWalkinVisitBill, type InvoiceRecord } from './billing.js';
@@ -48,50 +49,22 @@ interface WalkinStoreData {
   queue: WalkinEntry[];
 }
 
-const defaultWalkins: WalkinStoreData = {
-  nextTokenCounter: 3,
-  queue: [
-    {
-      id: crypto.randomUUID(),
-      queueDate: todayStr(),
-      tokenNumber: 1,
-      tokenCode: 'T-001',
-      patientName: 'Priya Verma',
-      patientPhone: '+91 9845211009',
-      specialty: 'Painless Root Canal (Endodontics)',
-      visitReason: 'Dental Checkup & Sensitivity Review',
-      priority: 'normal',
-      status: 'waiting',
-      checkedInAt: new Date(Date.now() - 15 * 60_000).toISOString(),
-      calledAt: null,
-      completedAt: null,
-    },
-    {
-      id: crypto.randomUUID(),
-      queueDate: todayStr(),
-      tokenNumber: 2,
-      tokenCode: 'T-002',
-      patientName: 'Vikram Rao',
-      patientPhone: '+91 9900177882',
-      specialty: 'Gum Care & Ultrasonic Scaling',
-      visitReason: 'Ultrasonic Scaling & Polishing',
-      priority: 'normal',
-      status: 'waiting',
-      checkedInAt: new Date(Date.now() - 8 * 60_000).toISOString(),
-      calledAt: null,
-      completedAt: null,
-    },
-  ],
+const emptyWalkins: WalkinStoreData = {
+  nextTokenCounter: 1,
+  queue: [],
 };
 
-const storedQueue = readLocalStore<WalkinStoreData>('walkin_queue', defaultWalkins);
+const storedQueue = readLocalStore<WalkinStoreData>('walkin_queue', emptyWalkins);
 
 let nextTokenCounter = storedQueue.nextTokenCounter || 1;
-let queue: WalkinEntry[] = pruneOlderThanRetention(storedQueue.queue, (q) => q.checkedInAt);
+let queue: WalkinEntry[] = storedQueue.queue;
 
 function persistQueue() {
-  queue = pruneOlderThanRetention(queue, (q) => q.checkedInAt);
   writeLocalStore<WalkinStoreData>('walkin_queue', { nextTokenCounter, queue });
+}
+
+export function getWalkinSnapshot() {
+  return computeQueueSnapshot();
 }
 
 export function enqueueApprovedAppointment(params: {
@@ -131,6 +104,7 @@ export function enqueueApprovedAppointment(params: {
   };
   queue.push(entry);
   persistQueue();
+  void syncWalkinToSupabase(entry).catch((e) => console.warn('[Supabase:walkin]', e.message));
   return entry;
 }
 
@@ -290,6 +264,7 @@ walkinQueueRouter.patch(
       item.completedAt = now;
       const fee = getDoctorProfileSnapshot().consultationFee;
       completedBill = createWalkinVisitBill({
+        visitId: item.id,
         patientName: item.patientName,
         patientPhone: item.patientPhone,
         visitReason: item.visitReason,
@@ -336,6 +311,7 @@ walkinQueueRouter.post(
         q.completedAt = now;
         completedQueueId = q.id;
         completedBill = createWalkinVisitBill({
+          visitId: q.id,
           patientName: q.patientName,
           patientPhone: q.patientPhone,
           visitReason: q.visitReason,
@@ -397,20 +373,26 @@ walkinQueueRouter.delete(
   requirePermission('appointments:manage'),
   (req: AuthenticatedRequest, res) => {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const keepAppointment = String(req.query.keepAppointment || '') === 'true';
     const idx = queue.findIndex((q) => q.id === id);
     if (idx !== -1) {
       const [removed] = queue.splice(idx, 1);
-      if (removed.appointmentId) {
+      if (!keepAppointment && removed.appointmentId) {
         markAppointmentCompletedById(removed.appointmentId);
       }
       persistQueue();
+      void deleteInSupabase('walkin_queue', { id }).catch((e) =>
+        console.warn('[Supabase:walkin_delete]', e.message)
+      );
       recordActivity({
         userId: req.user!.id,
         actorName: req.user!.fullName,
         actorRole: req.user!.role,
-        action: 'walkin.paid_removed',
+        action: keepAppointment ? 'walkin.deleted' : 'walkin.paid_removed',
         resource: 'walkin_queue',
-        details: `Removed paid walk-in ${removed.tokenCode} (${removed.patientName}) from active queue`,
+        details: keepAppointment
+          ? `Removed walk-in queue entry ${removed.tokenCode} (${removed.patientName}); patient record kept`
+          : `Removed paid walk-in ${removed.tokenCode} (${removed.patientName}) from active queue`,
         ipAddress: req.ip || '127.0.0.1',
       });
     }

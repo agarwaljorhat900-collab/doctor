@@ -3,13 +3,17 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requirePermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { deleteInSupabase } from '../config/db.js';
 import { normalizeIndianPhone, phoneLast10 } from '../config/istTime.js';
 import {
-  pruneOlderThanRetention,
   readLocalStore,
   writeLocalStore,
 } from '../config/localStore.js';
+import { syncPatientToSupabase } from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
+import { getInvoicesSnapshot } from './billing.js';
+import { revokePatientPortalAccess } from './patientPortal.js';
+import { getPrescriptionsSnapshot } from './prescriptions.js';
 
 export const patientsRouter = Router();
 
@@ -75,6 +79,7 @@ export interface PatientRecord {
   previousVisits: PatientVisit[];
   uploadedReports: PatientReport[];
   timeline: TimelineEvent[];
+  isArchived?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -107,14 +112,14 @@ const patientInputSchema = z.object({
   notes: z.string().max(2000).default(''),
 });
 
-let patients: PatientRecord[] = pruneOlderThanRetention(
-  readLocalStore<PatientRecord[]>('patients', []),
-  (p) => p.updatedAt || p.createdAt
-);
+const patients: PatientRecord[] = readLocalStore<PatientRecord[]>('patients', []);
 
 function persistPatients(): void {
-  patients = pruneOlderThanRetention(patients, (p) => p.updatedAt || p.createdAt);
   writeLocalStore<PatientRecord[]>('patients', patients);
+}
+
+export function getPatientsSnapshot(): PatientRecord[] {
+  return patients;
 }
 
 // Unused legacy seed block removed; patients persist in .data/patients.json with 7-day auto-removal.
@@ -365,6 +370,7 @@ export function ensurePatientRecord(params: {
       });
     }
     persistPatients();
+    void syncPatientToSupabase(existing).catch((e) => console.warn('[Supabase:patient]', e.message));
     return existing;
   }
 
@@ -407,6 +413,7 @@ export function ensurePatientRecord(params: {
   };
   patients.unshift(created);
   persistPatients();
+  void syncPatientToSupabase(created).catch((e) => console.warn('[Supabase:patient]', e.message));
   return created;
 }
 
@@ -415,9 +422,11 @@ patientsRouter.use(requireAuth);
 // 1. List / Search Patients
 patientsRouter.get('/', requirePermission('patients:read'), (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
+  const includeArchived = String(req.query.includeArchived || '') === 'true';
+  const visible = includeArchived ? patients : patients.filter((p) => !p.isArchived);
   const filtered = !q
-    ? patients
-    : patients.filter(
+    ? visible
+    : visible.filter(
         (p) =>
           p.fullName.toLowerCase().includes(q) ||
           p.phone.toLowerCase().includes(q) ||
@@ -427,6 +436,78 @@ patientsRouter.get('/', requirePermission('patients:read'), (req, res) => {
       );
 
   res.json({ patients: filtered, total: filtered.length });
+});
+
+// Delete or archive a patient (admin or doctor only)
+patientsRouter.delete('/:id', requirePermission('patients:write'), async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'admin' && req.user?.role !== 'doctor') {
+    res.status(403).json({ error: 'Only an admin or doctor can delete patients.' });
+    return;
+  }
+
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const idx = patients.findIndex((p) => p.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Patient not found.' });
+    return;
+  }
+
+  const patient = patients[idx];
+  const pLast10 = phoneLast10(patient.phone);
+  const hasBills = getInvoicesSnapshot().some(
+    (inv) =>
+      (pLast10 && phoneLast10(inv.patientPhone) === pLast10) ||
+      inv.patientName.trim().toLowerCase() === patient.fullName.trim().toLowerCase()
+  );
+  const hasPrescriptions = getPrescriptionsSnapshot().some(
+    (rx) =>
+      (pLast10 && phoneLast10(rx.patientPhone) === pLast10) ||
+      rx.patientName.trim().toLowerCase() === patient.fullName.trim().toLowerCase()
+  );
+
+  revokePatientPortalAccess(patient.id, patient.phone);
+
+  if (hasBills || hasPrescriptions) {
+    patient.isArchived = true;
+    patient.updatedAt = new Date().toISOString();
+    persistPatients();
+    await syncPatientToSupabase(patient);
+    recordActivity({
+      userId: req.user.id,
+      actorName: req.user.fullName,
+      actorRole: req.user.role,
+      action: 'patient.archived',
+      resource: 'patients',
+      details: `Archived patient ${patient.fullName} (${patient.mrn}) because bills or prescriptions exist; portal access revoked.`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    res.json({
+      action: 'archived',
+      patient,
+      message: `${patient.fullName} has existing bills or prescriptions, so the record was archived and portal access was removed.`,
+    });
+    return;
+  }
+
+  patients.splice(idx, 1);
+  persistPatients();
+  await deleteInSupabase('patients', { id: patient.id });
+
+  recordActivity({
+    userId: req.user.id,
+    actorName: req.user.fullName,
+    actorRole: req.user.role,
+    action: 'patient.deleted',
+    resource: 'patients',
+    details: `Deleted patient ${patient.fullName} (${patient.mrn}) and removed portal access.`,
+    ipAddress: req.ip || '127.0.0.1',
+  });
+
+  res.json({
+    action: 'deleted',
+    id: patient.id,
+    message: `Deleted ${patient.fullName} (${patient.mrn}) and removed portal access.`,
+  });
 });
 
 // 2. Get Single 360° Patient Profile
@@ -441,7 +522,7 @@ patientsRouter.get('/:id', requirePermission('patients:read'), (req, res) => {
 });
 
 // 3. Create New Patient Profile
-patientsRouter.post('/', requirePermission('patients:write'), (req: AuthenticatedRequest, res) => {
+patientsRouter.post('/', requirePermission('patients:write'), async (req: AuthenticatedRequest, res) => {
   const parsed = patientInputSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -477,6 +558,15 @@ patientsRouter.post('/', requirePermission('patients:write'), (req: Authenticate
     createdAt: now,
     updatedAt: now,
   };
+
+  try {
+    await syncPatientToSupabase(created);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to save patient to Supabase.',
+    });
+    return;
+  }
 
   patients.unshift(created);
   persistPatients();

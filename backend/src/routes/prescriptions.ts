@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requirePermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { syncPrescriptionToSupabase } from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { dispatchWhatsAppAutomation } from './whatsapp.js';
@@ -472,7 +473,7 @@ const createRxSchema = z.object({
   followUpDate: z.string().default(''),
 });
 
-prescriptionsRouter.post('/', requirePermission('clinical:write'), (req: AuthenticatedRequest, res) => {
+prescriptionsRouter.post('/', requirePermission('clinical:write'), async (req: AuthenticatedRequest, res) => {
   const parsed = createRxSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Diagnosis and at least one medicine are required.' });
@@ -491,6 +492,15 @@ prescriptionsRouter.post('/', requirePermission('clinical:write'), (req: Authent
     clinicAddress: profile.clinicAddress,
     createdAt: new Date().toISOString(),
   };
+
+  try {
+    await syncPrescriptionToSupabase(created);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to save prescription to Supabase.',
+    });
+    return;
+  }
 
   prescriptions.unshift(created);
   recordActivity({

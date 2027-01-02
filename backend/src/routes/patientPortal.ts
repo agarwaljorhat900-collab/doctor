@@ -8,7 +8,7 @@ import {
   verifyPassword,
 } from '../auth/crypto.js';
 import { recordActivity } from '../auth/store.js';
-import { normalizeIndianPhone, phoneLast10 } from '../config/istTime.js';
+import { getTodayIST, normalizeIndianPhone, phoneLast10 } from '../config/istTime.js';
 import { readLocalStore, writeLocalStore } from '../config/localStore.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
@@ -75,6 +75,27 @@ function persistCredentials(): void {
   writeLocalStore<PatientCredentialRecord[]>('patient_credentials', patientCredentials);
 }
 
+export function revokePatientPortalAccess(patientId: string, phone?: string): number {
+  const targetLast10 = phone ? phoneLast10(phone) : '';
+  let removedCount = 0;
+  for (let i = patientCredentials.length - 1; i >= 0; i -= 1) {
+    const cred = patientCredentials[i];
+    if (cred.patientId === patientId || (targetLast10 && cred.phoneLast10 === targetLast10)) {
+      patientCredentials.splice(i, 1);
+      removedCount += 1;
+    }
+  }
+  if (removedCount > 0) {
+    persistCredentials();
+  }
+  for (const [tokenHash, account] of portalSessions.entries()) {
+    if (account.id === patientId || (targetLast10 && phoneLast10(account.phone) === targetLast10)) {
+      portalSessions.delete(tokenHash);
+    }
+  }
+  return removedCount;
+}
+
 async function syncPatientToSupabaseAuth(
   mrn: string,
   phone: string,
@@ -119,7 +140,7 @@ const portalPatient: PatientPortalAccount = {
   emergencyContactPhone: '+91 98451 99880',
 };
 
-const tomorrow = new Date(Date.now() + 86400_000).toISOString().split('T')[0];
+const tomorrow = getTodayIST(1);
 
 const portalAppointments: PortalAppointment[] = [
   {
@@ -485,12 +506,12 @@ patientPortalRouter.get('/me', (req, res) => {
     return;
   }
 
-  // Sync statuses from live CRM appointments (strictly own records only)
+  // Sync statuses from live CRM appointments (strictly own records matched by patientId, never by name)
   const cleanPhone = phoneLast10(patient.phone);
   const crmApts = getAppointmentsSnapshot().filter(
     (c) =>
-      phoneLast10(c.patientPhone) === cleanPhone ||
-      c.patientName.toLowerCase() === patient.fullName.toLowerCase()
+      (c as unknown as { patientId?: string }).patientId === patient.id ||
+      (cleanPhone && phoneLast10(c.patientPhone) === cleanPhone)
   );
   const syncedAppointments = crmApts.map((c) => ({
     id: c.id,
@@ -504,16 +525,15 @@ patientPortalRouter.get('/me', (req, res) => {
     doctorName: getDoctorProfileSnapshot().doctorName,
   }));
 
-  const cleanName = patient.fullName.trim().toLowerCase();
   const ownRx = getPrescriptionsSnapshot().filter(
     (r) =>
-      (cleanPhone && phoneLast10(r.patientPhone) === cleanPhone) ||
-      r.patientName.trim().toLowerCase() === cleanName
+      (r as unknown as { patientId?: string }).patientId === patient.id ||
+      (cleanPhone && phoneLast10(r.patientPhone) === cleanPhone)
   );
   const ownInvoices = getBillingSnapshot().invoices.filter(
     (inv) =>
-      (cleanPhone && phoneLast10(inv.patientPhone) === cleanPhone) ||
-      inv.patientName.trim().toLowerCase() === cleanName
+      (inv as unknown as { patientId?: string }).patientId === patient.id ||
+      (cleanPhone && phoneLast10(inv.patientPhone) === cleanPhone)
   );
 
   const messages = getDispatchLogsSnapshot().filter(

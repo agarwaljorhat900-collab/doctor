@@ -37,66 +37,11 @@ interface LabReportReviewItem {
   reviewed: boolean;
 }
 
-const internalNotes: InternalDoctorNote[] = [
-  {
-    id: 'in-1',
-    patientName: 'Ananya Sharma',
-    mrn: 'MRN-1001',
-    note: 'Monitor TSH closely on next visit; consider stepping down Thyronorm if TSH < 1.5.',
-    author: 'Dr. Arjun Mehta, MD',
-    createdAt: new Date(Date.now() - 2 * 86400_000).toISOString(),
-  },
-  {
-    id: 'in-2',
-    patientName: 'Rohan Kulkarni',
-    mrn: 'MRN-1002',
-    note: 'Patient reported mild morning stiffness; verify physiotherapy adherence before increasing load.',
-    author: 'Dr. Arjun Mehta, MD',
-    createdAt: new Date(Date.now() - 86400_000).toISOString(),
-  },
-];
+const internalNotes: InternalDoctorNote[] = [];
 
-const followUps: FollowUpItem[] = [
-  {
-    id: 'fu-1',
-    patientName: 'Ananya Sharma',
-    patientPhone: '+91 98451 22334',
-    mrn: 'MRN-1001',
-    reason: 'Repeat Thyroid Profile & HbA1c',
-    dueDate: new Date(Date.now() + 86400_000 * 2).toISOString().split('T')[0],
-    status: 'due',
-  },
-  {
-    id: 'fu-2',
-    patientName: 'Rohan Kulkarni',
-    patientPhone: '+91 98802 55441',
-    mrn: 'MRN-1002',
-    reason: 'BP & Spine Rehab Progress Check',
-    dueDate: new Date(Date.now() + 86400_000 * 4).toISOString().split('T')[0],
-    status: 'due',
-  },
-];
+const followUps: FollowUpItem[] = [];
 
-const labReports: LabReportReviewItem[] = [
-  {
-    id: 'lr-1',
-    patientName: 'Ananya Sharma',
-    mrn: 'MRN-1001',
-    title: 'Thyroid Profile & HbA1c Panel',
-    uploadedAt: '2026-11-11',
-    flagged: false,
-    reviewed: true,
-  },
-  {
-    id: 'lr-2',
-    patientName: 'Rohan Kulkarni',
-    mrn: 'MRN-1002',
-    title: 'MRI Lumbosacral Spine + Lipid Profile',
-    uploadedAt: '2026-12-05',
-    flagged: true,
-    reviewed: false,
-  },
-];
+const labReports: LabReportReviewItem[] = [];
 
 // Strict Guard: Only authenticated Doctor or Admin can access Doctor Portal (Patients are blocked)
 doctorPortalRouter.use(requireAuth, (req: AuthenticatedRequest, res, next) => {
@@ -151,15 +96,15 @@ doctorPortalRouter.get('/overview', (_req, res) => {
     todaysPatients,
     revenue: {
       today: billingSnap.summary.dailyCollection,
-      thisWeek: Math.max(118400, billingSnap.summary.monthlyCollection),
-      thisMonth: Math.max(482600, billingSnap.summary.monthlyCollection),
+      thisWeek: billingSnap.summary.monthlyCollection,
+      thisMonth: billingSnap.summary.monthlyCollection,
       pendingDues: billingSnap.summary.outstandingAmount,
     },
     analytics: {
-      returningRate: '68.2%',
-      noShowRate: '3.1%',
+      returningRate: '0%',
+      noShowRate: '0%',
       avgConsultMinutes: 15,
-      patientGrowth: '+142 this month',
+      patientGrowth: `${todaysPatients.length} active today`,
     },
     labReports,
     internalNotes,

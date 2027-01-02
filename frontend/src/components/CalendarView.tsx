@@ -155,6 +155,30 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
     }
   };
 
+  const handleDeleteAppointment = async (apt: CalendarAppointment) => {
+    if (
+      !window.confirm(
+        `Delete appointment ${apt.bookingId} for ${apt.patientName} (${apt.appointmentDate} ${formatTime12h(
+          apt.startTime
+        )}) and free this slot?`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>(`/appointments/${apt.id}`, {
+        method: 'DELETE',
+        token,
+      });
+      setFeedback(res.message);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete appointment.');
+    }
+  };
+
   const handleSendToWalkin = async (apt: CalendarAppointment) => {
     setError(null);
     setFeedback(null);
@@ -532,6 +556,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
                             className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 text-[11px] font-medium cursor-pointer"
                           >
                             Send to Walk-In
+                          </button>
+                        )}
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAppointment(apt)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-medium cursor-pointer"
+                            title="Delete appointment and free slot"
+                          >
+                            <Trash2 className="h-3 w-3" /> Delete
                           </button>
                         )}
                         <span className="capitalize">{apt.status.replace('_', ' ')}</span>

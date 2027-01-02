@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { SPECIALIZATIONS } from '../data/landingData';
 import { apiFetch } from '../lib/api';
+import { getTodayIST } from '../lib/istTime';
 
 interface PatientProfile {
   id: string;
@@ -128,11 +129,7 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
 
   // Book / Reschedule state
   const [bookSpecialty, setBookSpecialty] = useState(SPECIALIZATIONS[0].title);
-  const [bookDate, setBookDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
-  });
+  const [bookDate, setBookDate] = useState(() => getTodayIST(1));
   const [bookSlot, setBookSlot] = useState('');
   const [bookVisitType, setBookVisitType] = useState<'in_person' | 'video'>('in_person');
   const [slots, setSlots] = useState<Array<{ startTime: string; label: string; booked?: boolean }>>([]);
@@ -802,7 +799,7 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
               </select>
               <input
                 type="date"
-                min={new Date().toISOString().split('T')[0]}
+                min={getTodayIST()}
                 value={bookDate}
                 onChange={(e) => setBookDate(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"

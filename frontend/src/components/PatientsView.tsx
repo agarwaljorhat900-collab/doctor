@@ -19,11 +19,13 @@ import {
   Search,
   Shield,
   Stethoscope,
+  Trash2,
   Upload,
   UserPlus,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getTodayIST } from '../lib/istTime';
 import { SPECIALTIES, type AuthUser, type SpecialtyId } from '../types/clinic';
 
 interface PatientVisit {
@@ -134,7 +136,7 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
 
   // Interaction note, visit, and report composers
   const [noteText, setNoteText] = useState('');
-  const [visitDate, setVisitDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [visitDate, setVisitDate] = useState(() => getTodayIST());
   const [visitComplaint, setVisitComplaint] = useState('');
   const [visitDiagnosis, setVisitDiagnosis] = useState('');
   const [visitVitals, setVisitVitals] = useState('');
@@ -152,6 +154,32 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
 
   const canWrite = user.permissions.includes('patients:write');
   const canResetPortalPassword = user.role === 'doctor' || user.role === 'admin';
+
+  const handleDeletePatient = async (patient: PatientRecord) => {
+    if (
+      !window.confirm(
+        `Delete patient ${patient.fullName} (${patient.mrn}) and remove their portal access?\n\nIf they have existing bills or prescriptions, the patient will be archived instead of permanently deleted.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ action: 'deleted' | 'archived'; message: string }>(
+        `/patients/${patient.id}`,
+        {
+          method: 'DELETE',
+          token,
+        }
+      );
+      setFeedback(res.message);
+      setIssuedTempPassword(null);
+      await loadPatients(query);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete patient.');
+    }
+  };
 
   const handleIssueTempPassword = async (patientId: string) => {
     setError(null);
@@ -525,16 +553,28 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {canResetPortalPassword && (
-                    <button
-                      type="button"
-                      onClick={() => handleIssueTempPassword(selected.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-medium cursor-pointer shrink-0"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" />
-                      <span>Issue Portal Temp Password</span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {canResetPortalPassword && (
+                      <button
+                        type="button"
+                        onClick={() => handleIssueTempPassword(selected.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-medium cursor-pointer"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>Issue Portal Temp Password</span>
+                      </button>
+                    )}
+                    {(user.role === 'doctor' || user.role === 'admin') && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePatient(selected)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete / Archive</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {issuedTempPassword && issuedTempPassword.mrn === selected.mrn && (

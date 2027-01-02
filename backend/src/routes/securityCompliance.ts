@@ -51,26 +51,7 @@ const complianceRequests: Array<{
   subjectEmail: string;
   status: 'completed' | 'pending';
   createdAt: string;
-}> = [
-  {
-    id: 'cr-1',
-    framework: 'DPDP',
-    requestType: 'consent_withdrawal',
-    subjectName: 'Kavya Menon',
-    subjectEmail: 'kavya.m@example.com',
-    status: 'completed',
-    createdAt: new Date(Date.now() - 48 * 3600_000).toISOString(),
-  },
-  {
-    id: 'cr-2',
-    framework: 'GDPR',
-    requestType: 'data_export',
-    subjectName: 'Ananya Sharma',
-    subjectEmail: 'ananya.sharma@example.com',
-    status: 'completed',
-    createdAt: new Date(Date.now() - 72 * 3600_000).toISOString(),
-  },
-];
+}> = [];
 
 securityComplianceRouter.use(requireAuth);
 

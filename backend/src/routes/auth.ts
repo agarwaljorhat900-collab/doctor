@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { getSupabaseAdmin } from '../config/supabase.js';
 import { ROLE_DEFINITIONS, requirePermission } from '../auth/rbac.js';
 import {
   createOtpChallenge,
@@ -8,10 +9,12 @@ import {
   findUserByEmail,
   getActivityLogsForUser,
   getLoginHistoryForUser,
+  INITIAL_ADMIN_EMAIL,
   listUserSessions,
   parseDeviceLabel,
   recordActivity,
   recordLoginAttempt,
+  registerStaffUser,
   revokeOtherSessions,
   revokeSessionById,
   serializeUser,
@@ -57,8 +60,8 @@ function getClientMeta(req: AuthenticatedRequest) {
   return { ipAddress, deviceLabel };
 }
 
-// 1. Email + Password Login (with optional 2FA challenge)
-authRouter.post('/login', (req, res) => {
+// 1. Email + Password Login (Supabase Auth first, with server-controlled role lookup)
+authRouter.post('/login', async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please enter a valid email and password.' });
@@ -69,7 +72,45 @@ authRouter.post('/login', (req, res) => {
   const { ipAddress, deviceLabel } = getClientMeta(req);
   const user = findUserByEmail(email);
 
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  // Try Supabase Auth when configured
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (!error && data.session && data.user) {
+      if (!user) {
+        res.status(403).json({
+          error: 'Your account does not have an assigned staff role in this clinic.',
+        });
+        return;
+      }
+      recordLoginAttempt({
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        status: 'success',
+        method: 'password',
+        ipAddress,
+        deviceLabel,
+      });
+      recordActivity({
+        userId: user.id,
+        actorName: user.fullName,
+        actorRole: user.role,
+        action: 'auth.login_supabase',
+        resource: 'session',
+        details: `Signed in via Supabase Auth (${deviceLabel})`,
+        ipAddress,
+      });
+      res.json({
+        token: data.session.access_token,
+        sessionId: data.user.id,
+        user: serializeUser(user),
+      });
+      return;
+    }
+  }
+
+  if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
     recordLoginAttempt({
       userId: user?.id ?? null,
       email,
@@ -78,14 +119,19 @@ authRouter.post('/login', (req, res) => {
       method: 'password',
       ipAddress,
       deviceLabel,
-      failureReason: 'Invalid credentials',
+      failureReason: !user?.passwordHash ? 'Password not yet set via invite link' : 'Invalid credentials',
     });
-    res.status(401).json({ error: 'Invalid email or password.' });
+    res.status(401).json({
+      error:
+        user && !user.passwordHash
+          ? 'Please set your password first using the private Supabase invite/reset link.'
+          : 'Invalid email or password.',
+    });
     return;
   }
 
   if (user.twoFactorEnabled) {
-    const challenge = createOtpChallenge(user.email, 'two_factor');
+    createOtpChallenge(user.email, 'two_factor');
     recordLoginAttempt({
       userId: user.id,
       email: user.email,
@@ -99,7 +145,6 @@ authRouter.post('/login', (req, res) => {
       requiresTwoFactor: true,
       email: user.email,
       purpose: 'two_factor',
-      ...(env.NODE_ENV !== 'production' ? { devOtpPreview: challenge.devPlainCode } : {}),
     });
     return;
   }
@@ -151,7 +196,7 @@ authRouter.post('/request-otp', (req, res) => {
     return;
   }
 
-  const challenge = createOtpChallenge(user.email, purpose);
+  createOtpChallenge(user.email, purpose);
   const { ipAddress } = getClientMeta(req);
   recordActivity({
     userId: user.id,
@@ -166,7 +211,6 @@ authRouter.post('/request-otp', (req, res) => {
   res.json({
     sent: true,
     message: 'A 6-digit verification code has been sent to your registered email.',
-    ...(env.NODE_ENV !== 'production' ? { devOtpPreview: challenge.devPlainCode } : {}),
   });
 });
 
@@ -248,11 +292,51 @@ authRouter.post('/forgot-password', (req, res) => {
     return;
   }
 
-  const challenge = createOtpChallenge(user.email, 'forgot_password');
+  createOtpChallenge(user.email, 'forgot_password');
   res.json({
     sent: true,
     message: 'Password reset code sent. Enter the 6-digit OTP to set a new password.',
-    ...(env.NODE_ENV !== 'production' ? { devOtpPreview: challenge.devPlainCode } : {}),
+  });
+});
+
+// 4B. Supabase Private Invite / Password Reset Link (no OTP or password in response)
+authRouter.post('/request-reset-link', async (req, res) => {
+  const emailSchema = z.object({ email: z.string().email() });
+  const parsed = emailSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+
+  const email = parsed.data.email.trim().toLowerCase();
+  const user = findUserByEmail(email);
+  const supabase = getSupabaseAdmin();
+
+  if (user && supabase) {
+    // Try sending password reset email; if user isn't in Supabase Auth yet, invite them
+    const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: env.FRONTEND_URL,
+    });
+    if (resetErr) {
+      await supabase.auth.admin.inviteUserByEmail(email, {
+        redirectTo: env.FRONTEND_URL,
+      });
+    }
+    const { ipAddress } = getClientMeta(req);
+    recordActivity({
+      userId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'auth.supabase_reset_link_sent',
+      resource: 'user_security',
+      details: `Dispatched private Supabase invite/reset email to ${email}`,
+      ipAddress,
+    });
+  }
+
+  res.json({
+    sent: true,
+    message: `If ${INITIAL_ADMIN_EMAIL === email ? 'the admin account' : 'that staff account'} is registered, a private password setup/reset link has been emailed.`,
   });
 });
 
@@ -405,4 +489,43 @@ authRouter.get('/activity-logs', (req: AuthenticatedRequest, res) => {
 
 authRouter.get('/roles', requirePermission('roles:view'), (_req, res) => {
   res.json({ roles: ROLE_DEFINITIONS });
+});
+
+// 6. Admin-Only Staff Invite (Open staff signup is disabled; roles stored server-side)
+authRouter.post('/staff', requirePermission('users:manage'), async (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    email: z.string().email(),
+    fullName: z.string().min(2).max(120),
+    role: z.enum(['admin', 'doctor', 'receptionist', 'assistant']),
+    specialtyTitle: z.string().max(120).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid staff payload.' });
+    return;
+  }
+
+  const staff = registerStaffUser(parsed.data);
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.auth.admin
+      .inviteUserByEmail(staff.email, { redirectTo: env.FRONTEND_URL })
+      .catch(() => {});
+  }
+
+  const { ipAddress } = getClientMeta(req);
+  recordActivity({
+    userId: req.user!.id,
+    actorName: req.user!.fullName,
+    actorRole: req.user!.role,
+    action: 'staff.invited',
+    resource: 'staff_roles',
+    details: `Assigned role '${staff.role}' to ${staff.email} and dispatched Supabase invite`,
+    ipAddress,
+  });
+
+  res.status(201).json({
+    user: serializeUser(staff),
+    message: `Staff member ${staff.fullName} (${staff.role}) invited via Supabase Auth.`,
+  });
 });

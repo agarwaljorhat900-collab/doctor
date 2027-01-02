@@ -8,6 +8,7 @@ import {
   Clock,
   Mail,
   MessageCircle,
+  Plus,
   RefreshCw,
   Settings2,
   Smartphone,
@@ -15,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getTodayIST } from '../lib/istTime';
 import type { AuthUser } from '../types/clinic';
 
 type AppointmentStatus =
@@ -116,6 +118,18 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  // Offline / Phone Booking modal
+  const [showOfflineModal, setShowOfflineModal] = useState(false);
+  const [offName, setOffName] = useState('');
+  const [offPhone, setOffPhone] = useState('');
+  const [offChannel, setOffChannel] = useState<'phone' | 'walk_in'>('phone');
+  const [offDate, setOffDate] = useState(() => getTodayIST());
+  const [offSlot, setOffSlot] = useState('');
+  const [offNotes, setOffNotes] = useState('');
+  const [offSlots, setOffSlots] = useState<
+    Array<{ startTime: string; label: string; booked?: boolean }>
+  >([]);
+
   // Reschedule modal
   const [rescheduleTarget, setRescheduleTarget] = useState<CrmAppointment | null>(null);
   const [newDate, setNewDate] = useState('');
@@ -148,6 +162,49 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!showOfflineModal || !offDate) return;
+    apiFetch<{ isOpen: boolean; slots: Array<{ startTime: string; label: string; booked?: boolean }> }>(
+      `/appointments/slots?date=${offDate}`
+    )
+      .then((res) => {
+        const list = res.isOpen ? res.slots : [];
+        setOffSlots(list);
+        const firstOpen = list.find((s) => !s.booked);
+        setOffSlot(firstOpen?.startTime ?? '');
+      })
+      .catch(() => setOffSlots([]));
+  }, [showOfflineModal, offDate]);
+
+  const handleOfflineBookSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offSlot) return;
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>('/appointments/offline-book', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          patientName: offName,
+          patientPhone: offPhone,
+          appointmentDate: offDate,
+          startTime: offSlot,
+          bookingChannel: offChannel,
+          notes: offNotes,
+        }),
+      });
+      setFeedback(res.message);
+      setShowOfflineModal(false);
+      setOffName('');
+      setOffPhone('');
+      setOffNotes('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Offline booking failed.');
+    }
+  };
 
   useEffect(() => {
     if (!rescheduleTarget || !newDate) return;
@@ -303,6 +360,16 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
             >
               <Bell className="h-3.5 w-3.5 text-amber-600" />
               <span>{unreadCount} Pending Notification(s)</span>
+            </button>
+          )}
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setShowOfflineModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer shadow-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Offline / Phone Book</span>
             </button>
           )}
           <button
@@ -863,6 +930,102 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ user, token 
               className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               Confirm Reschedule
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* OFFLINE / PHONE BOOKING MODAL */}
+      {showOfflineModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-[2px]"
+          onClick={() => setShowOfflineModal(false)}
+        >
+          <form
+            onSubmit={handleOfflineBookSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl animate-scale-in"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Offline / Phone Appointment Booking
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowOfflineModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(['phone', 'walk_in'] as const).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => setOffChannel(ch)}
+                  className={`py-2 rounded-xl border text-xs font-medium cursor-pointer ${
+                    offChannel === ch
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {ch === 'phone' ? 'Phone Call' : 'Walk-In Desk'}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              required
+              value={offName}
+              onChange={(e) => setOffName(e.target.value)}
+              placeholder="Patient Full Name *"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <input
+              type="tel"
+              required
+              value={offPhone}
+              onChange={(e) => setOffPhone(e.target.value)}
+              placeholder="10-digit Mobile Number *"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <input
+              type="date"
+              required
+              min={getTodayIST()}
+              value={offDate}
+              onChange={(e) => setOffDate(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            {offSlots.length === 0 ? (
+              <div className="text-xs text-rose-600">No open working-hour slots on this date.</div>
+            ) : (
+              <select
+                value={offSlot}
+                onChange={(e) => setOffSlot(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              >
+                {offSlots.map((s) => (
+                  <option key={s.startTime} value={s.startTime} disabled={s.booked}>
+                    {s.label}{s.booked ? ' (Booked — Unavailable)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="text"
+              value={offNotes}
+              onChange={(e) => setOffNotes(e.target.value)}
+              placeholder="Chief complaint / visit notes (optional)"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={!offSlot}
+              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              Confirm Booking &amp; Block Slot
             </button>
           </form>
         </div>
