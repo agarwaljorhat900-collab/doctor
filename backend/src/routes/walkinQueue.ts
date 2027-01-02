@@ -19,6 +19,7 @@ import { markAppointmentCompletedById } from './appointments.js';
 import { createWalkinVisitBill, type InvoiceRecord } from './billing.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { ensurePatientRecord } from './patients.js';
+import { moveToRecycleBin } from './recycleBin.js';
 
 export const walkinQueueRouter = Router();
 
@@ -65,6 +66,19 @@ function persistQueue() {
 
 export function getWalkinSnapshot() {
   return computeQueueSnapshot();
+}
+
+export async function restoreWalkinFromRecycleBin(payload: unknown): Promise<void> {
+  const rec = payload as WalkinEntry;
+  if (!rec || !rec.id) return;
+  const idx = queue.findIndex((q) => q.id === rec.id);
+  if (idx === -1) {
+    queue.unshift(rec);
+  } else {
+    queue[idx] = rec;
+  }
+  persistQueue();
+  await syncWalkinToSupabase(rec).catch((e) => console.warn('[Supabase:walkin_restore]', e.message));
 }
 
 export function enqueueApprovedAppointment(params: {
@@ -368,10 +382,61 @@ walkinQueueRouter.post(
   }
 );
 
+walkinQueueRouter.post(
+  '/bulk-delete',
+  requirePermission('appointments:manage'),
+  async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== 'admin' && req.user?.role !== 'doctor') {
+      res.status(403).json({ error: 'Only an admin or doctor can bulk-delete queue entries.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Select at least one queue entry to delete.' });
+      return;
+    }
+    let deletedCount = 0;
+    for (const id of ids) {
+      const idx = queue.findIndex((q) => q.id === id);
+      if (idx !== -1) {
+        const [removed] = queue.splice(idx, 1);
+        await moveToRecycleBin({
+          entityType: 'walkin',
+          entityId: removed.id,
+          displayName: `${removed.tokenCode} · ${removed.patientName}`,
+          summary: `${removed.queueDate} · ${removed.visitReason || removed.specialty}`,
+          payload: removed,
+          deletedBy: req.user.fullName,
+          deletedByRole: req.user.role,
+        });
+        void deleteInSupabase('walkin_queue', { id: removed.id }).catch((e) =>
+          console.warn('[Supabase:walkin_delete]', e.message)
+        );
+        recordActivity({
+          userId: req.user.id,
+          actorName: req.user.fullName,
+          actorRole: req.user.role,
+          action: 'walkin.deleted',
+          resource: 'walkin_queue',
+          details: `Moved walk-in queue entry ${removed.tokenCode} (${removed.patientName}) to Recycle Bin`,
+          ipAddress: req.ip || '127.0.0.1',
+        });
+        deletedCount += 1;
+      }
+    }
+    persistQueue();
+    res.json({
+      ...computeQueueSnapshot(),
+      deletedCount,
+      message: `Moved ${deletedCount} queue entry(s) to Recycle Bin.`,
+    });
+  }
+);
+
 walkinQueueRouter.delete(
   '/:id',
   requirePermission('appointments:manage'),
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const keepAppointment = String(req.query.keepAppointment || '') === 'true';
     const idx = queue.findIndex((q) => q.id === id);
@@ -379,6 +444,17 @@ walkinQueueRouter.delete(
       const [removed] = queue.splice(idx, 1);
       if (!keepAppointment && removed.appointmentId) {
         markAppointmentCompletedById(removed.appointmentId);
+      }
+      if (keepAppointment) {
+        await moveToRecycleBin({
+          entityType: 'walkin',
+          entityId: removed.id,
+          displayName: `${removed.tokenCode} · ${removed.patientName}`,
+          summary: `${removed.queueDate} · ${removed.visitReason || removed.specialty}`,
+          payload: removed,
+          deletedBy: req.user!.fullName,
+          deletedByRole: req.user!.role,
+        });
       }
       persistQueue();
       void deleteInSupabase('walkin_queue', { id }).catch((e) =>
@@ -391,7 +467,7 @@ walkinQueueRouter.delete(
         action: keepAppointment ? 'walkin.deleted' : 'walkin.paid_removed',
         resource: 'walkin_queue',
         details: keepAppointment
-          ? `Removed walk-in queue entry ${removed.tokenCode} (${removed.patientName}); patient record kept`
+          ? `Moved walk-in queue entry ${removed.tokenCode} (${removed.patientName}) to Recycle Bin; patient record kept`
           : `Removed paid walk-in ${removed.tokenCode} (${removed.patientName}) from active queue`,
         ipAddress: req.ip || '127.0.0.1',
       });

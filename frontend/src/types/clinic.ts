@@ -297,6 +297,7 @@ export interface DoctorProfile {
   procedureFeeNote?: string;
   upiId?: string;
   upiPayeeName?: string;
+  upiQrImageUrl?: string;
   currency: string;
   specializations: string[];
   workingHours: WorkingHourRow[];
@@ -326,6 +327,7 @@ export type NavSectionId =
   | 'pharmacy'
   | 'laboratory'
   | 'billing'
+  | 'recycle_bin'
   | 'reports'
   | 'enquiries'
   | 'reception_desk'

@@ -467,7 +467,7 @@ export const PatientPortalView: React.FC<PatientPortalViewProps> = ({
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="e.g. 9845011223 or MRN-1001"
+                  placeholder="e.g. 9845011223 or MRN-1002"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none"
                 />
               </div>

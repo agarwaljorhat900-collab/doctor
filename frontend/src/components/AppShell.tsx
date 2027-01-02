@@ -21,6 +21,7 @@ import {
   Stethoscope,
   Sun,
   Ticket,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -88,6 +89,7 @@ const NAV_GROUPS: Array<{
     group: 'Practice & Admin',
     items: [
       { id: 'doctor_profile', label: 'Doctor Profile & QR', icon: Stethoscope },
+      { id: 'recycle_bin', label: 'Recycle Bin', icon: Trash2 },
       { id: 'admin_console', label: 'Admin & Staff', requiredPermission: 'clinic:manage', icon: ShieldCheck },
       { id: 'security', label: 'Security & Audit', icon: Settings },
     ],
@@ -152,6 +154,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             const visible = grp.items.filter((item) => {
               if (user.role === 'assistant') {
                 return assistantAllowed.includes(item.id);
+              }
+              if (item.id === 'recycle_bin' && user.role !== 'doctor' && user.role !== 'admin') {
+                return false;
               }
               return (
                 !item.requiredPermission ||

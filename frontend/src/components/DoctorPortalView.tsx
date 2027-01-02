@@ -88,7 +88,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
       status: string;
     }>
   >([]);
-  const [notePatient, setNotePatient] = useState('Ananya Sharma');
+  const [notePatient, setNotePatient] = useState('');
   const [noteText, setNoteText] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -120,7 +120,7 @@ export const DoctorPortalView: React.FC<DoctorPortalViewProps> = ({
         token,
         body: JSON.stringify({
           patientName: notePatient,
-          mrn: 'MRN-1001',
+          mrn: '',
           note: noteText.trim(),
         }),
       }

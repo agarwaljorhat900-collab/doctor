@@ -19,6 +19,5 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
-backend/.data/
-
-backend/.data/
+# Local data & backups
+backend/.data*/

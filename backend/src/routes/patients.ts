@@ -11,9 +11,8 @@ import {
 } from '../config/localStore.js';
 import { syncPatientToSupabase } from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
-import { getInvoicesSnapshot } from './billing.js';
 import { revokePatientPortalAccess } from './patientPortal.js';
-import { getPrescriptionsSnapshot } from './prescriptions.js';
+import { moveToRecycleBin } from './recycleBin.js';
 
 export const patientsRouter = Router();
 
@@ -120,6 +119,21 @@ function persistPatients(): void {
 
 export function getPatientsSnapshot(): PatientRecord[] {
   return patients;
+}
+
+export async function restorePatientFromRecycleBin(payload: unknown): Promise<void> {
+  const rec = payload as PatientRecord;
+  if (!rec || !rec.id) return;
+  rec.isArchived = false;
+  rec.updatedAt = new Date().toISOString();
+  const existingIdx = patients.findIndex((p) => p.id === rec.id);
+  if (existingIdx === -1) {
+    patients.unshift(rec);
+  } else {
+    patients[existingIdx] = rec;
+  }
+  persistPatients();
+  await syncPatientToSupabase(rec);
 }
 
 // Unused legacy seed block removed; patients persist in .data/patients.json with 7-day auto-removal.
@@ -438,7 +452,67 @@ patientsRouter.get('/', requirePermission('patients:read'), (req, res) => {
   res.json({ patients: filtered, total: filtered.length });
 });
 
-// Delete or archive a patient (admin or doctor only)
+// Delete a patient -> moves to Recycle Bin (admin or doctor only)
+async function deleteSinglePatientToRecycleBin(
+  patient: PatientRecord,
+  actor: { id: string; fullName: string; role: string },
+  ipAddress: string
+): Promise<void> {
+  revokePatientPortalAccess(patient.id, patient.phone);
+  await moveToRecycleBin({
+    entityType: 'patient',
+    entityId: patient.id,
+    displayName: `${patient.fullName} (${patient.mrn})`,
+    summary: `Phone: ${patient.phone} · ${patient.age}y ${patient.gender}`,
+    payload: patient,
+    deletedBy: actor.fullName,
+    deletedByRole: actor.role,
+  });
+
+  const idx = patients.findIndex((p) => p.id === patient.id);
+  if (idx !== -1) patients.splice(idx, 1);
+  persistPatients();
+  await deleteInSupabase('patient_profiles', { id: patient.id }).catch((e) =>
+    console.warn('[Supabase:patient_delete]', e.message)
+  );
+
+  recordActivity({
+    userId: actor.id,
+    actorName: actor.fullName,
+    actorRole: actor.role as any,
+    action: 'patient.deleted',
+    resource: 'patients',
+    details: `Moved patient ${patient.fullName} (${patient.mrn}) to Recycle Bin and removed portal access.`,
+    ipAddress,
+  });
+}
+
+patientsRouter.post('/bulk-delete', requirePermission('patients:write'), async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'admin' && req.user?.role !== 'doctor') {
+    res.status(403).json({ error: 'Only an admin or doctor can delete patients.' });
+    return;
+  }
+  const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one patient to delete.' });
+    return;
+  }
+
+  let deletedCount = 0;
+  for (const id of ids) {
+    const patient = patients.find((p) => p.id === id);
+    if (patient) {
+      await deleteSinglePatientToRecycleBin(patient, req.user, req.ip || '127.0.0.1');
+      deletedCount += 1;
+    }
+  }
+
+  res.json({
+    deletedCount,
+    message: `Moved ${deletedCount} patient(s) to Recycle Bin.`,
+  });
+});
+
 patientsRouter.delete('/:id', requirePermission('patients:write'), async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'admin' && req.user?.role !== 'doctor') {
     res.status(403).json({ error: 'Only an admin or doctor can delete patients.' });
@@ -446,67 +520,18 @@ patientsRouter.delete('/:id', requirePermission('patients:write'), async (req: A
   }
 
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-  const idx = patients.findIndex((p) => p.id === id);
-  if (idx === -1) {
+  const patient = patients.find((p) => p.id === id);
+  if (!patient) {
     res.status(404).json({ error: 'Patient not found.' });
     return;
   }
 
-  const patient = patients[idx];
-  const pLast10 = phoneLast10(patient.phone);
-  const hasBills = getInvoicesSnapshot().some(
-    (inv) =>
-      (pLast10 && phoneLast10(inv.patientPhone) === pLast10) ||
-      inv.patientName.trim().toLowerCase() === patient.fullName.trim().toLowerCase()
-  );
-  const hasPrescriptions = getPrescriptionsSnapshot().some(
-    (rx) =>
-      (pLast10 && phoneLast10(rx.patientPhone) === pLast10) ||
-      rx.patientName.trim().toLowerCase() === patient.fullName.trim().toLowerCase()
-  );
-
-  revokePatientPortalAccess(patient.id, patient.phone);
-
-  if (hasBills || hasPrescriptions) {
-    patient.isArchived = true;
-    patient.updatedAt = new Date().toISOString();
-    persistPatients();
-    await syncPatientToSupabase(patient);
-    recordActivity({
-      userId: req.user.id,
-      actorName: req.user.fullName,
-      actorRole: req.user.role,
-      action: 'patient.archived',
-      resource: 'patients',
-      details: `Archived patient ${patient.fullName} (${patient.mrn}) because bills or prescriptions exist; portal access revoked.`,
-      ipAddress: req.ip || '127.0.0.1',
-    });
-    res.json({
-      action: 'archived',
-      patient,
-      message: `${patient.fullName} has existing bills or prescriptions, so the record was archived and portal access was removed.`,
-    });
-    return;
-  }
-
-  patients.splice(idx, 1);
-  persistPatients();
-  await deleteInSupabase('patients', { id: patient.id });
-
-  recordActivity({
-    userId: req.user.id,
-    actorName: req.user.fullName,
-    actorRole: req.user.role,
-    action: 'patient.deleted',
-    resource: 'patients',
-    details: `Deleted patient ${patient.fullName} (${patient.mrn}) and removed portal access.`,
-    ipAddress: req.ip || '127.0.0.1',
-  });
+  await deleteSinglePatientToRecycleBin(patient, req.user, req.ip || '127.0.0.1');
 
   res.json({
     action: 'deleted',
     id: patient.id,
-    message: `Deleted ${patient.fullName} (${patient.mrn}) and removed portal access.`,
+    message: `Moved ${patient.fullName} (${patient.mrn}) to Recycle Bin.`,
   });
 });
 

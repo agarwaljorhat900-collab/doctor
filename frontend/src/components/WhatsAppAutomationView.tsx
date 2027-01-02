@@ -150,7 +150,7 @@ export const WhatsAppAutomationView: React.FC<WhatsAppAutomationViewProps> = ({
   };
 
   const livePreview = draftBody
-    .replace(/\{\{patientName\}\}/g, testName || 'Ananya Sharma')
+    .replace(/\{\{patientName\}\}/g, testName || 'Patient')
     .replace(/\{\{doctorName\}\}/g, 'Dr. Arjun Mehta, MD')
     .replace(/\{\{appointmentTime\}\}/g, 'Tomorrow at 10:00 AM')
     .replace(/\{\{bookingId\}\}/g, 'APT-482101')

@@ -20,6 +20,7 @@ import {
 import { scheduleRemindersForAppointment } from '../services/whatsappScheduler.js';
 import { getDoctorProfileSnapshot } from './doctorProfile.js';
 import { ensurePatientRecord } from './patients.js';
+import { moveToRecycleBin } from './recycleBin.js';
 import {
   enqueueApprovedAppointment,
   removeQueueEntryForAppointment,
@@ -990,8 +991,70 @@ appointmentsRouter.post('/:id/complete', (req: AuthenticatedRequest, res) => {
   });
 });
 
-// Delete an appointment & free its slot
-appointmentsRouter.delete('/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+// Delete an appointment -> moves to Recycle Bin & frees its slot
+export async function restoreAppointmentFromRecycleBin(payload: unknown): Promise<void> {
+  const rec = payload as CrmAppointment;
+  if (!rec || !rec.id) return;
+  const idx = appointments.findIndex((a) => a.id === rec.id);
+  if (idx === -1) {
+    appointments.unshift(rec);
+  } else {
+    appointments[idx] = rec;
+  }
+  persistAppointments();
+  await syncAppointmentToSupabase(rec).catch((e) =>
+    console.warn('[Supabase:appointment_restore]', e.message)
+  );
+}
+
+appointmentsRouter.post('/bulk-delete', requireAuth, async (req: AuthenticatedRequest, res) => {
+  if (!req.user || (req.user.role !== 'admin' && req.user.role !== 'doctor')) {
+    res.status(403).json({ error: 'Only an admin or doctor can bulk-delete appointments.' });
+    return;
+  }
+  const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Select at least one appointment to delete.' });
+    return;
+  }
+  let deletedCount = 0;
+  for (const id of ids) {
+    const idx = appointments.findIndex((a) => a.id === id);
+    if (idx !== -1) {
+      const [removed] = appointments.splice(idx, 1);
+      removeQueueEntryForAppointment(removed.id);
+      await moveToRecycleBin({
+        entityType: 'appointment',
+        entityId: removed.id,
+        displayName: `${removed.bookingId} · ${removed.patientName}`,
+        summary: `${removed.appointmentDate} ${removed.startTime} · ${removed.specialty}`,
+        payload: removed,
+        deletedBy: req.user.fullName,
+        deletedByRole: req.user.role,
+      });
+      void deleteInSupabase('crm_appointments', { id: removed.id }).catch((e) =>
+        console.warn('[Supabase:appointment_delete]', e.message)
+      );
+      recordActivity({
+        userId: req.user.id,
+        actorName: req.user.fullName,
+        actorRole: req.user.role,
+        action: 'appointment.deleted',
+        resource: 'crm_appointments',
+        details: `Moved appointment ${removed.bookingId} (${removed.patientName}, ${removed.appointmentDate} ${removed.startTime}) to Recycle Bin and freed slot.`,
+        ipAddress: req.ip || '127.0.0.1',
+      });
+      deletedCount += 1;
+    }
+  }
+  persistAppointments();
+  res.json({
+    deletedCount,
+    message: `Moved ${deletedCount} appointment(s) to Recycle Bin.`,
+  });
+});
+
+appointmentsRouter.delete('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   if (!req.user || !hasPermission(req.user.role, 'appointments:manage')) {
     res.status(403).json({ error: 'Forbidden: missing appointments:manage permission' });
     return;
@@ -1006,6 +1069,15 @@ appointmentsRouter.delete('/:id', requireAuth, (req: AuthenticatedRequest, res) 
 
   const [removed] = appointments.splice(idx, 1);
   removeQueueEntryForAppointment(removed.id);
+  await moveToRecycleBin({
+    entityType: 'appointment',
+    entityId: removed.id,
+    displayName: `${removed.bookingId} · ${removed.patientName}`,
+    summary: `${removed.appointmentDate} ${removed.startTime} · ${removed.specialty}`,
+    payload: removed,
+    deletedBy: req.user.fullName,
+    deletedByRole: req.user.role,
+  });
   persistAppointments();
   void deleteInSupabase('crm_appointments', { id: removed.id }).catch((e) =>
     console.warn('[Supabase:appointment_delete]', e.message)
@@ -1017,7 +1089,7 @@ appointmentsRouter.delete('/:id', requireAuth, (req: AuthenticatedRequest, res) 
     actorRole: req.user.role,
     action: 'appointment.deleted',
     resource: 'crm_appointments',
-    details: `Deleted appointment ${removed.bookingId} (${removed.patientName}, ${removed.appointmentDate} ${removed.startTime}) and freed slot.`,
+    details: `Moved appointment ${removed.bookingId} (${removed.patientName}, ${removed.appointmentDate} ${removed.startTime}) to Recycle Bin and freed slot.`,
     ipAddress: req.ip || '127.0.0.1',
   });
 
@@ -1025,7 +1097,7 @@ appointmentsRouter.delete('/:id', requireAuth, (req: AuthenticatedRequest, res) 
     deleted: true,
     id: removed.id,
     bookingId: removed.bookingId,
-    message: `Appointment ${removed.bookingId} deleted and slot freed.`,
+    message: `Moved ${removed.bookingId} to Recycle Bin and freed slot.`,
   });
 });
 

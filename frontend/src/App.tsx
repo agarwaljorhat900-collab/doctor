@@ -62,6 +62,9 @@ const LaboratoryView = lazy(() =>
 const BillingView = lazy(() =>
   import('./components/BillingView').then((m) => ({ default: m.BillingView }))
 );
+const RecycleBinView = lazy(() =>
+  import('./components/RecycleBinView').then((m) => ({ default: m.RecycleBinView }))
+);
 const ReportsView = lazy(() =>
   import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
 );
@@ -338,6 +341,8 @@ export function App() {
             <LaboratoryView token={session.token} />
           ) : activeSection === 'billing' ? (
             <BillingView user={session.user} token={session.token} />
+          ) : activeSection === 'recycle_bin' ? (
+            <RecycleBinView user={session.user} token={session.token} />
           ) : activeSection === 'reports' ? (
             <ReportsView token={session.token} />
           ) : activeSection === 'automations' ? (

@@ -159,11 +159,11 @@ export const IndiaComplianceView: React.FC<IndiaComplianceViewProps> = ({
     }
   };
 
-  const upiUri = `upi://pay?pa=${encodeURIComponent(
-    config?.clinicUpiId || 'aureliahealth@okaxis'
-  )}&pn=${encodeURIComponent(
-    config?.clinicUpiName || 'Aurelia Health'
-  )}&am=${Number(upiAmount || 0).toFixed(2)}&cu=INR&tn=${encodeURIComponent(upiNote)}`;
+  const upiUri = config?.clinicUpiId
+    ? `upi://pay?pa=${encodeURIComponent(config.clinicUpiId)}&pn=${encodeURIComponent(
+        config?.clinicUpiName || 'Clinic'
+      )}&am=${Number(upiAmount || 0).toFixed(2)}&cu=INR&tn=${encodeURIComponent(upiNote)}`
+    : '';
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -226,7 +226,7 @@ export const IndiaComplianceView: React.FC<IndiaComplianceViewProps> = ({
           <div className="text-sm font-semibold font-mono-code text-slate-900">
             {config?.clinicGstin || '29AABCA1234F1Z5'}
           </div>
-          <div className="text-[11px] text-slate-500">{config?.clinicUpiId || 'aureliahealth@okaxis'}</div>
+          <div className="text-[11px] text-slate-500">{config?.clinicUpiId || 'Not configured'}</div>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-1 shadow-2xs">
@@ -352,7 +352,9 @@ export const IndiaComplianceView: React.FC<IndiaComplianceViewProps> = ({
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-center"
             />
             <div className="text-[11px] text-slate-500">
-              Scan with GPay, PhonePe, Paytm or BHIM ({config?.clinicUpiId || 'aureliahealth@okaxis'})
+              {config?.clinicUpiId
+                ? `Scan with GPay, PhonePe, Paytm or BHIM (${config.clinicUpiId})`
+                : 'Set your Clinic UPI ID in Doctor Profile & QR to enable QR'}
             </div>
           </div>
         </div>

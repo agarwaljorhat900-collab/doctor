@@ -15,8 +15,8 @@ let indiaConfig = {
   abdmFacilityId: 'IN2910004821',
   abdmSandboxMode: !Boolean(process.env.ABDM_CLIENT_ID),
   fhirR4Enabled: true,
-  clinicUpiId: 'aureliahealth@okaxis',
-  clinicUpiName: 'Aurelia Health & Medical Centre',
+  clinicUpiId: '',
+  clinicUpiName: '',
   clinicGstin: '29AABCA1234F1Z5',
   supportedLanguages: [
     { code: 'en', label: 'English' },

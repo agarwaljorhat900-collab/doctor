@@ -108,9 +108,16 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
   const [activeBillQueueId, setActiveBillQueueId] = useState<string | null>(null);
   const [billPayMethod, setBillPayMethod] = useState<'cash' | 'upi'>('upi');
   const [upiPaidConfirmed, setUpiPaidConfirmed] = useState(false);
-  const [clinicUpi, setClinicUpi] = useState<{ upiId: string; payeeName: string }>({
-    upiId: 'aureliahealth@okaxis',
-    payeeName: 'Aurelia Dental Studio',
+  const [payingBill, setPayingBill] = useState(false);
+  const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([]);
+  const [clinicUpi, setClinicUpi] = useState<{
+    upiId: string;
+    payeeName: string;
+    qrImageUrl: string;
+  }>({
+    upiId: '',
+    payeeName: '',
+    qrImageUrl: '',
   });
   const [quickChoices, setQuickChoices] = useState<
     Array<{ id: string; label: string; name: string; phone: string; reason: string }>
@@ -145,15 +152,23 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
   useEffect(() => {
     loadQueue();
     loadTodayPatients();
-    apiFetch<{ profile: { upiId?: string; upiPayeeName?: string; doctorName?: string } }>(
+    apiFetch<{
+      profile: {
+        upiId?: string;
+        upiPayeeName?: string;
+        upiQrImageUrl?: string;
+        doctorName?: string;
+      };
+    }>(
       '/doctor-profile',
       { token }
     )
       .then((res) => {
         if (res.profile) {
           setClinicUpi({
-            upiId: res.profile.upiId || 'aureliahealth@okaxis',
-            payeeName: res.profile.upiPayeeName || res.profile.doctorName || 'Aurelia Dental Studio',
+            upiId: res.profile.upiId || '',
+            payeeName: res.profile.upiPayeeName || res.profile.doctorName || '',
+            qrImageUrl: res.profile.upiQrImageUrl || '',
           });
         }
       })
@@ -303,29 +318,60 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
   };
 
   const handlePayBill = async (method: 'upi' | 'cash') => {
-    if (!activeBill) return;
-    const paidBill = activeBill;
-    const queueIdToRemove = activeBillQueueId;
-    const res = await apiFetch<{ invoice: CompletedBill; message: string }>(
-      `/billing/invoices/${paidBill.id}/pay`,
-      {
+    if (!activeBill || payingBill) return;
+    setPayingBill(true);
+    try {
+      const paidBill = activeBill;
+      const queueIdToRemove = activeBillQueueId;
+      const res = await apiFetch<{ invoice: CompletedBill; message: string }>(
+        `/billing/invoices/${paidBill.id}/pay`,
+        {
+          method: 'POST',
+          token,
+          body: JSON.stringify({ method, amount: paidBill.totalAmount }),
+        }
+      );
+      if (queueIdToRemove) {
+        await apiFetch(`/walkin-queue/${queueIdToRemove}`, {
+          method: 'DELETE',
+          token,
+        }).catch(() => {});
+      }
+      setActiveBill(null);
+      setActiveBillQueueId(null);
+      setUpiPaidConfirmed(false);
+      await loadQueue();
+      await loadTodayPatients();
+      setFeedback(`Payment confirmed & removed from queue: ${res.message}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Payment failed.');
+    } finally {
+      setPayingBill(false);
+    }
+  };
+
+  const handleBulkDeleteQueue = async () => {
+    if (selectedQueueIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Move ${selectedQueueIds.length} selected walk-in queue entry(s) to the Recycle Bin? Patient profiles will be kept.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      const res = await apiFetch<QueueSnapshot & { message: string }>('/walkin-queue/bulk-delete', {
         method: 'POST',
         token,
-        body: JSON.stringify({ method, amount: paidBill.totalAmount }),
-      }
-    );
-    if (queueIdToRemove) {
-      await apiFetch(`/walkin-queue/${queueIdToRemove}`, {
-        method: 'DELETE',
-        token,
-      }).catch(() => {});
+        body: JSON.stringify({ ids: selectedQueueIds }),
+      });
+      setSnapshot(res);
+      setSelectedQueueIds([]);
+      setFeedback(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk delete failed.');
     }
-    setActiveBill(null);
-    setActiveBillQueueId(null);
-    setUpiPaidConfirmed(false);
-    await loadQueue();
-    await loadTodayPatients();
-    setFeedback(`Payment confirmed & removed from queue: ${res.message}`);
   };
 
   const downloadBillPdf = (bill: CompletedBill) => {
@@ -545,7 +591,7 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
           } bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs`}
         >
           <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(['all', 'waiting', 'with_doctor', 'completed', 'cancelled'] as const).map((st) => (
                 <button
                   key={st}
@@ -561,6 +607,34 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                 </button>
               ))}
             </div>
+            {(user.role === 'doctor' || user.role === 'admin') && filteredItems.length > 0 && (
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={
+                      filteredItems.length > 0 &&
+                      filteredItems.every((i) => selectedQueueIds.includes(i.id))
+                    }
+                    onChange={(e) =>
+                      setSelectedQueueIds(
+                        e.target.checked ? filteredItems.map((i) => i.id) : []
+                      )
+                    }
+                  />
+                  <span>Select All</span>
+                </label>
+                {selectedQueueIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteQueue}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete ({selectedQueueIds.length})
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="divide-y divide-slate-100">
@@ -575,6 +649,20 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                 className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="flex items-start gap-3">
+                  {(user.role === 'doctor' || user.role === 'admin') && (
+                    <input
+                      type="checkbox"
+                      checked={selectedQueueIds.includes(item.id)}
+                      onChange={(e) =>
+                        setSelectedQueueIds((prev) =>
+                          e.target.checked
+                            ? [...prev, item.id]
+                            : prev.filter((id) => id !== item.id)
+                        )
+                      }
+                      className="mt-2 cursor-pointer"
+                    />
+                  )}
                   <span className="font-mono-code text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-slate-900 text-white shrink-0">
                     {item.tokenCode}
                   </span>
@@ -813,17 +901,29 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                 {billPayMethod === 'upi' ? (
                   <div className="rounded-xl border border-slate-200 p-4 flex flex-col items-center text-center space-y-3 bg-slate-50/50">
                     <div className="p-3 bg-white rounded-xl border border-slate-200">
-                      <QRCodeSVG
-                        value={`upi://pay?pa=${encodeURIComponent(
-                          clinicUpi.upiId
-                        )}&pn=${encodeURIComponent(
-                          clinicUpi.payeeName
-                        )}&am=${activeBill.totalAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(
-                          activeBill.invoiceNumber
-                        )}`}
-                        size={148}
-                        level="M"
-                      />
+                      {clinicUpi.qrImageUrl ? (
+                        <img
+                          src={clinicUpi.qrImageUrl}
+                          alt="Clinic UPI QR"
+                          className="h-36 w-36 object-contain"
+                        />
+                      ) : clinicUpi.upiId ? (
+                        <QRCodeSVG
+                          value={`upi://pay?pa=${encodeURIComponent(
+                            clinicUpi.upiId
+                          )}&pn=${encodeURIComponent(
+                            clinicUpi.payeeName || 'Clinic'
+                          )}&am=${activeBill.totalAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(
+                            activeBill.invoiceNumber
+                          )}`}
+                          size={148}
+                          level="M"
+                        />
+                      ) : (
+                        <div className="h-36 w-36 flex items-center justify-center text-xs text-slate-400">
+                          Set UPI ID or QR in Doctor Profile
+                        </div>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-600">
                       Scan with GPay / PhonePe / Paytm to pay <strong>₹{activeBill.totalAmount}</strong>
@@ -842,14 +942,13 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                       </button>
                       <button
                         type="button"
-                        disabled={!upiPaidConfirmed}
+                        disabled={!upiPaidConfirmed || payingBill}
                         onClick={async () => {
                           await handlePayBill('upi');
-                          setActiveBill(null);
                         }}
                         className="py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
-                        Complete
+                        {payingBill ? 'Saving…' : 'Complete'}
                       </button>
                     </div>
                   </div>
@@ -861,13 +960,13 @@ export const WalkInQueueView: React.FC<WalkInQueueViewProps> = ({ user, token })
                     </div>
                     <button
                       type="button"
+                      disabled={payingBill}
                       onClick={async () => {
                         await handlePayBill('cash');
-                        setActiveBill(null);
                       }}
-                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
                     >
-                      Patient Paid (Cash) — Complete
+                      {payingBill ? 'Saving…' : 'Patient Paid (Cash) — Complete'}
                     </button>
                   </div>
                 )}

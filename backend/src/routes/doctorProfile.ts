@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { hasPermission } from '../auth/rbac.js';
 import { recordActivity } from '../auth/store.js';
+import { syncToSupabase } from '../config/db.js';
 import { readLocalStore, writeLocalStore } from '../config/localStore.js';
+import { getSupabaseAdmin } from '../config/supabase.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const doctorProfileRouter = Router();
@@ -57,8 +59,9 @@ const updateProfileSchema = z.object({
     .string()
     .max(500)
     .default('Root Canal from ₹3,500 · Ultrasonic Scaling ₹1,200 · Crown & Implant Consult ₹600'),
-  upiId: z.string().min(3).max(120).default('aureliahealth@okaxis'),
-  upiPayeeName: z.string().min(2).max(120).default('Aurelia Dental Studio'),
+  upiId: z.string().max(120).optional().default(''),
+  upiPayeeName: z.string().max(120).optional().default(''),
+  upiQrImageUrl: z.string().max(2_000_000).optional().default(''),
   currency: z.string().default('INR'),
   specializations: z.array(z.string().min(1)).min(1),
   workingHours: z.array(workingHourSchema),
@@ -115,8 +118,9 @@ let currentDoctorProfile: DoctorProfilePayload = readLocalStore<DoctorProfilePay
   followUpFee: 300,
   emergencyFee: 1200,
   procedureFeeNote: 'Root Canal from ₹3,500 · Ultrasonic Scaling ₹1,200 · Crown & Implant Consult ₹600',
-  upiId: 'aureliahealth@okaxis',
-  upiPayeeName: 'Aurelia Dental Studio',
+  upiId: '',
+  upiPayeeName: '',
+  upiQrImageUrl: '',
   currency: 'INR',
   specializations: [
     'Root Canal & Microscope Endodontics',
@@ -193,6 +197,24 @@ export function getDoctorProfileSnapshot(): DoctorProfilePayload {
   return currentDoctorProfile;
 }
 
+export async function hydrateDoctorProfileFromSupabase(): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+  try {
+    const { data, error } = await supabase
+      .from('clinic_settings')
+      .select('doctor_profile')
+      .eq('clinic_id', '11111111-1111-1111-1111-111111111111')
+      .maybeSingle();
+    if (!error && data?.doctor_profile) {
+      currentDoctorProfile = { ...currentDoctorProfile, ...data.doctor_profile };
+      writeLocalStore('doctor_profile', currentDoctorProfile);
+    }
+  } catch {
+    // clinic_settings table may not exist yet before migration 0026
+  }
+}
+
 doctorProfileRouter.get('/', (_req, res) => {
   res.json({ profile: currentDoctorProfile });
 });
@@ -218,6 +240,15 @@ doctorProfileRouter.put('/', requireAuth, (req: AuthenticatedRequest, res) => {
 
   currentDoctorProfile = parsed.data;
   writeLocalStore('doctor_profile', currentDoctorProfile);
+  void syncToSupabase(
+    'clinic_settings',
+    {
+      clinic_id: '11111111-1111-1111-1111-111111111111',
+      doctor_profile: currentDoctorProfile,
+      updated_at: new Date().toISOString(),
+    },
+    { upsert: true, onConflict: 'clinic_id' }
+  ).catch((e) => console.warn('[Supabase:clinic_settings]', e.message));
   recordActivity({
     userId: req.user!.id,
     actorName: req.user!.fullName,

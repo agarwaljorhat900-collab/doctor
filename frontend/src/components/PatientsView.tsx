@@ -5,6 +5,7 @@ import {
   Briefcase,
   Calendar,
   CheckCircle2,
+  Download,
   Droplets,
   FileText,
   HeartPulse,
@@ -25,6 +26,13 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import {
+  exportBundleToExcel,
+  exportBundleToPdf,
+  exportBundleToWord,
+  type ExportAppointment,
+  type ExportInvoice,
+} from '../lib/exportUtils';
 import { getTodayIST } from '../lib/istTime';
 import { SPECIALTIES, type AuthUser, type SpecialtyId } from '../types/clinic';
 
@@ -151,9 +159,89 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
     tempPassword: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedPatientIds, setSelectedPatientIds] = useState<string[]>([]);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportScope, setExportScope] = useState<'selected' | 'all'>('all');
+  const [exportStartDate, setExportStartDate] = useState('');
+  const [exportEndDate, setExportEndDate] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const canWrite = user.permissions.includes('patients:write');
   const canResetPortalPassword = user.role === 'doctor' || user.role === 'admin';
+
+  const handleBulkDeletePatients = async () => {
+    if (selectedPatientIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Move ${selectedPatientIds.length} selected patient(s) to the Recycle Bin and remove their portal access?`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>('/patients/bulk-delete', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ ids: selectedPatientIds }),
+      });
+      setSelectedPatientIds([]);
+      setFeedback(res.message);
+      await loadPatients(query);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk delete failed.');
+    }
+  };
+
+  const handleRunExport = async (format: 'excel' | 'pdf' | 'word') => {
+    setExporting(true);
+    setError(null);
+    try {
+      const [aptRes, billRes] = await Promise.all([
+        apiFetch<{ appointments: ExportAppointment[] }>('/appointments', { token }),
+        apiFetch<{ invoices: ExportInvoice[] }>('/billing', { token }),
+      ]);
+      const targetPatients =
+        exportScope === 'selected' && selected ? [selected] : patients;
+      const phoneDigits = new Set(
+        targetPatients.map((p) => p.phone.replace(/\D/g, '').slice(-10)).filter(Boolean)
+      );
+      const nameSet = new Set(targetPatients.map((p) => p.fullName.trim().toLowerCase()));
+      const matchesTarget = (name: string, phone: string) => {
+        if (exportScope === 'all') return true;
+        const p10 = (phone || '').replace(/\D/g, '').slice(-10);
+        return (p10 && phoneDigits.has(p10)) || nameSet.has(name.trim().toLowerCase());
+      };
+
+      const bundle = {
+        scopeLabel:
+          exportScope === 'selected' && selected
+            ? `${selected.fullName} (${selected.mrn})`
+            : 'All Patients',
+        startDate: exportStartDate || undefined,
+        endDate: exportEndDate || undefined,
+        patients: targetPatients,
+        appointments: (aptRes.appointments || []).filter((a) =>
+          matchesTarget(a.patientName, a.patientPhone)
+        ),
+        invoices: (billRes.invoices || []).filter((i) =>
+          matchesTarget(i.patientName, i.patientPhone)
+        ),
+      };
+
+      if (format === 'excel') exportBundleToExcel(bundle);
+      else if (format === 'pdf') exportBundleToPdf(bundle);
+      else exportBundleToWord(bundle);
+
+      setFeedback(`Exported ${bundle.scopeLabel} to ${format.toUpperCase()}.`);
+      setShowExportModal(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleDeletePatient = async (patient: PatientRecord) => {
     if (
@@ -435,16 +523,31 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
           </p>
         </div>
 
-        {canWrite && (
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition shadow-xs cursor-pointer"
-          >
-            <UserPlus className="h-4 w-4" />
-            <span>Register Patient</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canResetPortalPassword && (
+            <button
+              type="button"
+              onClick={() => {
+                setExportScope(selected ? 'selected' : 'all');
+                setShowExportModal(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-medium transition cursor-pointer"
+            >
+              <Download className="h-4 w-4" />
+              <span>Export Excel / PDF / Word</span>
+            </button>
+          )}
+          {canWrite && (
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition shadow-xs cursor-pointer"
+            >
+              <UserPlus className="h-4 w-4" />
+              <span>Register Patient</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {feedback && (
@@ -463,7 +566,7 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Directory */}
         <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
-          <div className="p-3 border-b border-slate-100">
+          <div className="p-3 border-b border-slate-100 space-y-2">
             <div className="relative">
               <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
               <input
@@ -474,41 +577,85 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-8 pr-3 py-2 text-xs focus:bg-white focus:outline-none"
               />
             </div>
+            {canResetPortalPassword && patients.length > 0 && (
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={
+                      patients.length > 0 &&
+                      patients.every((p) => selectedPatientIds.includes(p.id))
+                    }
+                    onChange={(e) =>
+                      setSelectedPatientIds(
+                        e.target.checked ? patients.map((p) => p.id) : []
+                      )
+                    }
+                  />
+                  <span>Select All</span>
+                </label>
+                {selectedPatientIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDeletePatients}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-medium cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete ({selectedPatientIds.length})
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="divide-y divide-slate-100 max-h-[65vh] overflow-y-auto">
             {patients.map((p) => {
               const active = selected?.id === p.id;
               return (
-                <button
+                <div
                   key={p.id}
-                  type="button"
                   onClick={() => {
                     setSelected(p);
                     syncEditForm(p);
                   }}
-                  className={`w-full text-left p-3.5 transition cursor-pointer ${
+                  className={`w-full text-left p-3.5 transition cursor-pointer flex items-start gap-2.5 ${
                     active ? 'bg-slate-900 text-white' : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold truncate">{p.fullName}</span>
-                    <span
-                      className={`font-mono-code text-[10px] px-1.5 py-0.5 rounded ${
-                        active ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-600'
+                  {canResetPortalPassword && (
+                    <input
+                      type="checkbox"
+                      checked={selectedPatientIds.includes(p.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        setSelectedPatientIds((prev) =>
+                          e.target.checked
+                            ? [...prev, p.id]
+                            : prev.filter((id) => id !== p.id)
+                        )
+                      }
+                      className="mt-1 cursor-pointer"
+                    />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold truncate">{p.fullName}</span>
+                      <span
+                        className={`font-mono-code text-[10px] px-1.5 py-0.5 rounded ${
+                          active ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {p.mrn}
+                      </span>
+                    </div>
+                    <div
+                      className={`text-xs mt-0.5 ${
+                        active ? 'text-slate-300' : 'text-slate-500'
                       }`}
                     >
-                      {p.mrn}
-                    </span>
+                      {p.age}y · {p.gender} · {p.bloodGroup} · {p.phone}
+                    </div>
                   </div>
-                  <div
-                    className={`text-xs mt-0.5 ${
-                      active ? 'text-slate-300' : 'text-slate-500'
-                    }`}
-                  >
-                    {p.age}y · {p.gender} · {p.bloodGroup} · {p.phone}
-                  </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -1257,6 +1404,106 @@ export const PatientsView: React.FC<PatientsViewProps> = ({
               Create Patient Profile
             </button>
           </form>
+        </div>
+      )}
+
+      {/* EXPORT MODAL (EXCEL / PDF / WORD) */}
+      {showExportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Export Patient Details, History, Appointments &amp; Bills
+                </h2>
+                <p className="text-xs text-slate-500">Choose scope and optional IST date range</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExportModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="block font-medium text-slate-700">Export Scope</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!selected}
+                  onClick={() => setExportScope('selected')}
+                  className={`py-2 px-3 rounded-xl border font-medium cursor-pointer disabled:opacity-40 ${
+                    exportScope === 'selected'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {selected ? `Only ${selected.fullName}` : 'No patient selected'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportScope('all')}
+                  className={`py-2 px-3 rounded-xl border font-medium cursor-pointer ${
+                    exportScope === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  All Patients ({patients.length})
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">From Date (IST)</label>
+                <input
+                  type="date"
+                  value={exportStartDate}
+                  onChange={(e) => setExportStartDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">To Date (IST)</label>
+                <input
+                  type="date"
+                  value={exportEndDate}
+                  onChange={(e) => setExportEndDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-2">
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => handleRunExport('excel')}
+                className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                Excel (.xlsx)
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => handleRunExport('pdf')}
+                className="py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                PDF (.pdf)
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => handleRunExport('word')}
+                className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                Word (.doc)
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

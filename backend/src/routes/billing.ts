@@ -20,6 +20,7 @@ import {
   syncTransactionToSupabase,
 } from '../config/supabaseHydrate.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
+import { moveToRecycleBin } from './recycleBin.js';
 
 export const billingRouter = Router();
 
@@ -87,6 +88,26 @@ const transactions: PaymentTransaction[] = storedBilling.transactions;
 
 export function getInvoicesSnapshot(): InvoiceRecord[] {
   return invoices;
+}
+
+export async function restoreInvoiceFromRecycleBin(payload: unknown): Promise<void> {
+  const data = payload as { invoice?: InvoiceRecord; transactions?: PaymentTransaction[] };
+  const inv = data?.invoice ?? (payload as InvoiceRecord);
+  if (!inv || !inv.id) return;
+  if (!invoices.some((i) => i.id === inv.id)) {
+    invoices.unshift(inv);
+  }
+  const txs = Array.isArray(data?.transactions) ? data.transactions : [];
+  for (const tx of txs) {
+    if (tx?.id && !transactions.some((t) => t.id === tx.id)) {
+      transactions.unshift(tx);
+      await syncTransactionToSupabase(tx).catch((e) =>
+        console.warn('[Supabase:tx_restore]', e.message)
+      );
+    }
+  }
+  persistBilling();
+  await syncInvoiceToSupabase(inv).catch((e) => console.warn('[Supabase:inv_restore]', e.message));
 }
 const billingSettings: BillingSettings = storedBilling.settings ?? {
   defaultConsultationGstRate: 0,
@@ -410,11 +431,21 @@ billingRouter.post('/invoices/:id/pay', requirePermission('billing:manage'), (re
     return;
   }
 
-  const remaining = Math.max(0, inv.totalAmount - inv.paidAmount);
-  const payAmt = Math.min(parsed.data.amount, remaining || parsed.data.amount);
+  const remaining = Number(Math.max(0, inv.totalAmount - inv.paidAmount).toFixed(2));
+  if (inv.status === 'paid' || remaining <= 0) {
+    res.status(409).json({ error: `Invoice ${inv.invoiceNumber} is already fully paid.` });
+    return;
+  }
+  if (parsed.data.amount > remaining + 0.01) {
+    res.status(400).json({
+      error: `Payment ₹${parsed.data.amount} exceeds remaining balance of ₹${remaining}.`,
+    });
+    return;
+  }
+  const payAmt = Number(Math.min(parsed.data.amount, remaining).toFixed(2));
   inv.paidAmount = Number((inv.paidAmount + payAmt).toFixed(2));
   inv.paymentMethod = parsed.data.method;
-  inv.status = inv.paidAmount >= inv.totalAmount ? 'paid' : 'partial';
+  inv.status = inv.paidAmount >= inv.totalAmount - 0.01 ? 'paid' : 'partial';
 
   const payTx: PaymentTransaction = {
     id: crypto.randomUUID(),
@@ -508,7 +539,158 @@ billingRouter.post('/invoices/:id/refund', requirePermission('billing:manage'), 
   });
 });
 
-// Delete an unpaid invoice (admin or doctor only)
+// Edit unpaid invoice (items, discount, tax, gstin)
+billingRouter.put(
+  '/invoices/:id',
+  requirePermission('billing:manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const inv = invoices.find((i) => i.id === id);
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (inv.status !== 'pending' || inv.paidAmount > 0) {
+      res.status(409).json({ error: 'Only unpaid invoices can be edited.' });
+      return;
+    }
+
+    const editSchema = z.object({
+      gstin: z.string().max(20).optional(),
+      items: z
+        .array(
+          z.object({
+            description: z.string().min(2),
+            qty: z.coerce.number().int().min(1),
+            unitPrice: z.coerce.number().min(0),
+          })
+        )
+        .min(1),
+      discountAmount: z.coerce.number().min(0).default(0),
+      gstRate: z.coerce.number().min(0).max(28).default(0),
+    });
+
+    const parsed = editSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valid items, discount, and GST rate are required.' });
+      return;
+    }
+
+    const d = parsed.data;
+    const subtotal = d.items.reduce((sum, item) => sum + item.qty * item.unitPrice, 0);
+    const discount = Math.min(d.discountAmount, subtotal);
+    const taxable = subtotal - discount;
+    const gstAmount = Number(((taxable * d.gstRate) / 100).toFixed(2));
+    const totalAmount = Number((taxable + gstAmount).toFixed(2));
+
+    inv.items = d.items;
+    if (d.gstin !== undefined) inv.gstin = d.gstin;
+    inv.subtotal = subtotal;
+    inv.discountAmount = discount;
+    inv.gstRate = d.gstRate;
+    inv.gstAmount = gstAmount;
+    inv.totalAmount = totalAmount;
+
+    persistBilling();
+    await syncInvoiceToSupabase(inv).catch((e) =>
+      console.warn('[Supabase:billing_update]', e.message)
+    );
+
+    recordActivity({
+      userId: req.user!.id,
+      actorName: req.user!.fullName,
+      actorRole: req.user!.role,
+      action: 'billing.invoice_updated',
+      resource: 'invoices',
+      details: `Updated unpaid invoice ${inv.invoiceNumber} (New total: ₹${totalAmount})`,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    res.json({
+      invoice: inv,
+      invoices,
+      summary: computeRevenueSummary(),
+      message: `Updated ${inv.invoiceNumber} (₹${totalAmount}).`,
+    });
+  }
+);
+
+async function deleteInvoiceToRecycleBin(
+  inv: InvoiceRecord,
+  actor: { id: string; fullName: string; role: string },
+  ipAddress: string
+): Promise<void> {
+  const matchingTxs = transactions.filter((t) => t.invoiceId === inv.id);
+  await moveToRecycleBin({
+    entityType: 'invoice',
+    entityId: inv.id,
+    displayName: `${inv.invoiceNumber} · ${inv.patientName}`,
+    summary: `Total ₹${inv.totalAmount} · Paid ₹${inv.paidAmount} · ${inv.status.toUpperCase()}`,
+    payload: { invoice: inv, transactions: matchingTxs },
+    deletedBy: actor.fullName,
+    deletedByRole: actor.role,
+  });
+
+  const idx = invoices.findIndex((i) => i.id === inv.id);
+  if (idx !== -1) invoices.splice(idx, 1);
+  for (let i = transactions.length - 1; i >= 0; i -= 1) {
+    if (transactions[i].invoiceId === inv.id) {
+      transactions.splice(i, 1);
+    }
+  }
+
+  persistBilling();
+  await deleteInSupabase('payment_transactions', { invoice_id: inv.id }).catch((e) =>
+    console.warn('[Supabase:tx_delete]', e.message)
+  );
+  await deleteInSupabase('invoices', { id: inv.id }).catch((e) =>
+    console.warn('[Supabase:invoice_delete]', e.message)
+  );
+
+  recordActivity({
+    userId: actor.id,
+    actorName: actor.fullName,
+    actorRole: actor.role as any,
+    action: 'billing.invoice_deleted',
+    resource: 'invoices',
+    details: `Moved invoice ${inv.invoiceNumber} (${inv.patientName}, ₹${inv.totalAmount}, ${inv.status}) to Recycle Bin`,
+    ipAddress,
+  });
+}
+
+// Bulk delete invoices (paid or unpaid) -> Recycle Bin (admin or doctor only)
+billingRouter.post(
+  '/invoices/bulk-delete',
+  requirePermission('billing:manage'),
+  async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== 'admin' && req.user?.role !== 'doctor') {
+      res.status(403).json({ error: 'Only an admin or doctor can delete invoices.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Select at least one invoice to delete.' });
+      return;
+    }
+    let deletedCount = 0;
+    for (const id of ids) {
+      const inv = invoices.find((item) => item.id === id);
+      if (inv) {
+        await deleteInvoiceToRecycleBin(inv, req.user, req.ip || '127.0.0.1');
+        deletedCount += 1;
+      }
+    }
+    res.json({
+      deletedCount,
+      invoices,
+      transactions,
+      summary: computeRevenueSummary(),
+      message: `Moved ${deletedCount} invoice(s) to Recycle Bin.`,
+    });
+  }
+);
+
+// Delete an invoice (paid or unpaid) -> Recycle Bin (admin or doctor only)
 billingRouter.delete(
   '/invoices/:id',
   requirePermission('billing:manage'),
@@ -519,40 +701,21 @@ billingRouter.delete(
     }
 
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const idx = invoices.findIndex((item) => item.id === id);
-    if (idx === -1) {
+    const inv = invoices.find((item) => item.id === id);
+    if (!inv) {
       res.status(404).json({ error: 'Invoice not found.' });
       return;
     }
 
-    const inv = invoices[idx];
-    if (inv.paidAmount > 0 || inv.status !== 'pending') {
-      res.status(409).json({
-        error: 'Only unpaid invoices can be deleted. Use Refund/Cancel for paid or partial invoices.',
-      });
-      return;
-    }
-
-    invoices.splice(idx, 1);
-    persistBilling();
-    await deleteInSupabase('invoices', { id: inv.id });
-
-    recordActivity({
-      userId: req.user.id,
-      actorName: req.user.fullName,
-      actorRole: req.user.role,
-      action: 'billing.invoice_deleted',
-      resource: 'invoices',
-      details: `Deleted unpaid invoice ${inv.invoiceNumber} (${inv.patientName}, ₹${inv.totalAmount})`,
-      ipAddress: req.ip || '127.0.0.1',
-    });
+    await deleteInvoiceToRecycleBin(inv, req.user, req.ip || '127.0.0.1');
 
     res.json({
       deleted: true,
       id: inv.id,
       invoices,
+      transactions,
       summary: computeRevenueSummary(),
-      message: `Deleted unpaid invoice ${inv.invoiceNumber}.`,
+      message: `Moved invoice ${inv.invoiceNumber} to Recycle Bin.`,
     });
   }
 );

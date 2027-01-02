@@ -10,7 +10,7 @@ import { billingRouter, getBillingSnapshot } from './routes/billing.js';
 import { clinicsRouter } from './routes/clinics.js';
 import { crmAutomationRouter } from './routes/crmAutomation.js';
 import { doctorPortalRouter } from './routes/doctorPortal.js';
-import { doctorProfileRouter } from './routes/doctorProfile.js';
+import { doctorProfileRouter, hydrateDoctorProfileFromSupabase } from './routes/doctorProfile.js';
 import { emailRouter } from './routes/email.js';
 import { enquiriesRouter } from './routes/enquiries.js';
 import { futureLabsRouter } from './routes/futureLabs.js';
@@ -22,6 +22,7 @@ import { getPatientsSnapshot, patientsRouter } from './routes/patients.js';
 import { pharmacyRouter } from './routes/pharmacy.js';
 import { getPrescriptionsSnapshot, prescriptionsRouter } from './routes/prescriptions.js';
 import { publicRouter } from './routes/public.js';
+import { hydrateRecycleBinFromSupabase, recycleBinRouter } from './routes/recycleBin.js';
 import { reportsRouter } from './routes/reports.js';
 import { securityComplianceRouter } from './routes/securityCompliance.js';
 import { smsRouter } from './routes/sms.js';
@@ -55,6 +56,7 @@ app.use('/api/v1/prescriptions', prescriptionsRouter);
 app.use('/api/v1/pharmacy', pharmacyRouter);
 app.use('/api/v1/laboratory', laboratoryRouter);
 app.use('/api/v1/billing', billingRouter);
+app.use('/api/v1/recycle-bin', recycleBinRouter);
 app.use('/api/v1/reports', reportsRouter);
 app.use('/api/v1/patient-portal', patientPortalRouter);
 app.use('/api/v1/enquiries', enquiriesRouter);
@@ -102,7 +104,9 @@ if (process.env.NODE_ENV !== 'test') {
       transactions: billingSnap.transactions,
       prescriptions: getPrescriptionsSnapshot(),
     })
-      .then(() => {
+      .then(async () => {
+        await hydrateRecycleBinFromSupabase();
+        await hydrateDoctorProfileFromSupabase();
         startWhatsAppReminderScheduler();
       })
       .catch((err) => {

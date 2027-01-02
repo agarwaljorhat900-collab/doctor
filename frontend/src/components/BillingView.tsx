@@ -7,11 +7,13 @@ import {
   Download,
   Landmark,
   MessageCircle,
+  Pencil,
   Plus,
   QrCode,
   RotateCcw,
   Trash2,
   Wallet,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AuthUser } from '../types/clinic';
@@ -82,6 +84,13 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [editingInvoice, setEditingInvoice] = useState<InvoiceRecord | null>(null);
+  const [editItems, setEditItems] = useState<Array<{ description: string; qty: number; unitPrice: number }>>([]);
+  const [editDiscount, setEditDiscount] = useState(0);
+  const [editGstRate, setEditGstRate] = useState(0);
+  const [editGstin, setEditGstin] = useState('');
 
   const canManage = user.permissions.includes('billing:manage');
 
@@ -143,14 +152,86 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
   };
 
   const handleSettle = async (inv: InvoiceRecord, method: PaymentMethod) => {
-    const due = Math.max(0, inv.totalAmount - inv.paidAmount);
-    const res = await apiFetch<{ message: string }>(`/billing/invoices/${inv.id}/pay`, {
-      method: 'POST',
-      token,
-      body: JSON.stringify({ method, amount: due }),
-    });
-    setFeedback(res.message);
-    await loadAll();
+    if (payingInvoiceId) return;
+    const due = Number(Math.max(0, inv.totalAmount - inv.paidAmount).toFixed(2));
+    if (due <= 0) return;
+    setPayingInvoiceId(inv.id);
+    setError(null);
+    try {
+      const res = await apiFetch<{ message: string }>(`/billing/invoices/${inv.id}/pay`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ method, amount: due }),
+      });
+      setFeedback(res.message);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Payment failed.');
+    } finally {
+      setPayingInvoiceId(null);
+    }
+  };
+
+  const handleBulkDeleteInvoices = async () => {
+    if (selectedInvoiceIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Move ${selectedInvoiceIds.length} selected invoice(s) to the Recycle Bin? They will be removed from all screens and revenue totals.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      const res = await apiFetch<{ message: string }>('/billing/invoices/bulk-delete', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ ids: selectedInvoiceIds }),
+      });
+      setSelectedInvoiceIds([]);
+      setFeedback(res.message);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk delete failed.');
+    }
+  };
+
+  const openEditInvoice = (inv: InvoiceRecord) => {
+    setEditingInvoice(inv);
+    setEditItems(inv.items.map((it) => ({ ...it })));
+    setEditDiscount(inv.discountAmount);
+    setEditGstRate(inv.gstRate);
+    setEditGstin(inv.gstin || '');
+  };
+
+  const handleSaveEditInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingInvoice) return;
+    setError(null);
+    try {
+      const res = await apiFetch<{ message: string }>(
+        `/billing/invoices/${editingInvoice.id}`,
+        {
+          method: 'PUT',
+          token,
+          body: JSON.stringify({
+            gstin: editGstin,
+            items: editItems.map((it) => ({
+              description: it.description,
+              qty: Number(it.qty),
+              unitPrice: Number(it.unitPrice),
+            })),
+            discountAmount: Number(editDiscount),
+            gstRate: Number(editGstRate),
+          }),
+        }
+      );
+      setEditingInvoice(null);
+      setFeedback(res.message);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update invoice.');
+    }
   };
 
   const handleDeleteInvoice = async (inv: InvoiceRecord) => {
@@ -342,6 +423,36 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
       {/* INVOICES & OUTSTANDING LIST */}
       {(tab === 'invoices' || tab === 'outstanding') && (
         <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 shadow-2xs">
+          {(user.role === 'doctor' || user.role === 'admin') &&
+            (tab === 'outstanding' ? outstandingInvoices : invoices).length > 0 && (
+              <div className="px-4 py-2.5 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={
+                      (tab === 'outstanding' ? outstandingInvoices : invoices).length > 0 &&
+                      (tab === 'outstanding' ? outstandingInvoices : invoices).every((i) =>
+                        selectedInvoiceIds.includes(i.id)
+                      )
+                    }
+                    onChange={(e) => {
+                      const list = tab === 'outstanding' ? outstandingInvoices : invoices;
+                      setSelectedInvoiceIds(e.target.checked ? list.map((i) => i.id) : []);
+                    }}
+                  />
+                  <span>Select All</span>
+                </label>
+                {selectedInvoiceIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteInvoices}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete Selected ({selectedInvoiceIds.length})
+                  </button>
+                )}
+              </div>
+            )}
           {(tab === 'outstanding' ? outstandingInvoices : invoices).map((inv) => (
             <div
               key={inv.id}
@@ -349,6 +460,20 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
             >
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
+                  {(user.role === 'doctor' || user.role === 'admin') && (
+                    <input
+                      type="checkbox"
+                      checked={selectedInvoiceIds.includes(inv.id)}
+                      onChange={(e) =>
+                        setSelectedInvoiceIds((prev) =>
+                          e.target.checked
+                            ? [...prev, inv.id]
+                            : prev.filter((id) => id !== inv.id)
+                        )
+                      }
+                      className="cursor-pointer"
+                    />
+                  )}
                   <span className="font-mono-code text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
                     {inv.invoiceNumber}
                   </span>
@@ -425,13 +550,23 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
                       <button
                         key={m}
                         type="button"
+                        disabled={payingInvoiceId === inv.id}
                         onClick={() => handleSettle(inv, m)}
-                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-medium uppercase cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-medium uppercase cursor-pointer disabled:opacity-40"
                       >
-                        Pay {m}
+                        {payingInvoiceId === inv.id ? 'Saving…' : `Pay ${m}`}
                       </button>
                     ))}
                   </>
+                )}
+                {canManage && inv.status === 'pending' && inv.paidAmount === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openEditInvoice(inv)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-medium cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Edit
+                  </button>
                 )}
                 {canManage && inv.status === 'paid' && inv.refundedAmount === 0 && (
                   <button
@@ -442,18 +577,16 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
                     <RotateCcw className="h-3.5 w-3.5" /> Refund
                   </button>
                 )}
-                {(user.role === 'doctor' || user.role === 'admin') &&
-                  inv.status === 'pending' &&
-                  inv.paidAmount === 0 && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteInvoice(inv)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
-                      title="Delete unpaid invoice"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Delete
-                    </button>
-                  )}
+                {(user.role === 'doctor' || user.role === 'admin') && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteInvoice(inv)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium cursor-pointer"
+                    title="Move invoice to Recycle Bin"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -631,6 +764,151 @@ export const BillingView: React.FC<BillingViewProps> = ({ user, token }) => {
             Issue GST Invoice
           </button>
         </form>
+      )}
+
+      {/* EDIT UNPAID INVOICE MODAL */}
+      {editingInvoice && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditInvoice}
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Edit Unpaid Invoice — {editingInvoice.invoiceNumber}
+                </h2>
+                <p className="text-xs text-slate-500">{editingInvoice.patientName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingInvoice(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {editItems.map((it, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 text-xs">
+                  <input
+                    required
+                    value={it.description}
+                    onChange={(e) =>
+                      setEditItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, description: e.target.value } : row
+                        )
+                      )
+                    }
+                    placeholder="Service / Fee"
+                    className="col-span-6 rounded-xl border border-slate-200 px-3 py-2"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={it.qty}
+                    onChange={(e) =>
+                      setEditItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, qty: Number(e.target.value) } : row
+                        )
+                      )
+                    }
+                    className="col-span-2 rounded-xl border border-slate-200 px-2 py-2"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={it.unitPrice}
+                    onChange={(e) =>
+                      setEditItems((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, unitPrice: Number(e.target.value) } : row
+                        )
+                      )
+                    }
+                    className="col-span-3 rounded-xl border border-slate-200 px-2 py-2"
+                  />
+                  <button
+                    type="button"
+                    disabled={editItems.length <= 1}
+                    onClick={() =>
+                      setEditItems((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="col-span-1 rounded-xl border border-slate-200 text-rose-600 hover:bg-rose-50 disabled:opacity-30 cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() =>
+                  setEditItems((prev) => [
+                    ...prev,
+                    { description: 'Additional Service', qty: 1, unitPrice: 0 },
+                  ])
+                }
+                className="text-xs font-medium text-emerald-700 cursor-pointer"
+              >
+                + Add Line Item
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Discount (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editDiscount}
+                  onChange={(e) => setEditDiscount(Number(e.target.value))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">GST (%)</label>
+                <select
+                  value={editGstRate}
+                  onChange={(e) => setEditGstRate(Number(e.target.value))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                >
+                  <option value={0}>0% (Exempt)</option>
+                  <option value={5}>5%</option>
+                  <option value={12}>12%</option>
+                  <option value={18}>18%</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">GSTIN</label>
+                <input
+                  type="text"
+                  value={editGstin}
+                  onChange={(e) => setEditGstin(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingInvoice(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

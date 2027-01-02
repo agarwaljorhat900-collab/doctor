@@ -115,7 +115,7 @@ doctorPortalRouter.get('/overview', (_req, res) => {
 doctorPortalRouter.post('/internal-notes', (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     patientName: z.string().min(2),
-    mrn: z.string().min(2).default('MRN-1001'),
+    mrn: z.string().min(2).default(''),
     note: z.string().min(2).max(1500),
   });
   const parsed = schema.safeParse(req.body);

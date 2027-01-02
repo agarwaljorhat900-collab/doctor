@@ -105,7 +105,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({ user, 
 
   const renderPreview = (text: string) =>
     text
-      .replace(/\{\{patientName\}\}/g, testName || 'Ananya Sharma')
+      .replace(/\{\{patientName\}\}/g, testName || 'Patient')
       .replace(/\{\{doctorName\}\}/g, 'Dr. Arjun Mehta, MD')
       .replace(/\{\{appointmentTime\}\}/g, 'Tomorrow at 10:00 AM')
       .replace(/\{\{bookingId\}\}/g, 'APT-482101')

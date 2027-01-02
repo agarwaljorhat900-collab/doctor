@@ -86,6 +86,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
   const [appointments, setAppointments] = useState<CalendarAppointment[]>([]);
   const [blocks, setBlocks] = useState<CalendarBlock[]>([]);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [selectedAptIds, setSelectedAptIds] = useState<string[]>([]);
 
   // Holiday / Doctor Leave form
   const [blockDate, setBlockDate] = useState(() => toYMD(new Date(Date.now() + 86400_000 * 3)));
@@ -176,6 +177,31 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete appointment.');
+    }
+  };
+
+  const handleBulkDeleteAppointments = async () => {
+    if (selectedAptIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Move ${selectedAptIds.length} selected appointment(s) to the Recycle Bin and free their slots?`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string }>('/appointments/bulk-delete', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ ids: selectedAptIds }),
+      });
+      setSelectedAptIds([]);
+      setFeedback(res.message);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk delete failed.');
     }
   };
 
@@ -502,15 +528,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
 
       {viewMode === 'day' && (
         <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
-          <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+          <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900">
               Daily Schedule — {formatDateIST(activeDayStr)} (IST)
             </span>
-            {blocks.find((b) => b.date === activeDayStr) && (
-              <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-rose-100 text-rose-800">
-                Blocked: {blocks.find((b) => b.date === activeDayStr)?.title}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {(user.role === 'doctor' || user.role === 'admin') && selectedAptIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBulkDeleteAppointments}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-medium cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" /> Delete Selected ({selectedAptIds.length})
+                </button>
+              )}
+              {blocks.find((b) => b.date === activeDayStr) && (
+                <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-rose-100 text-rose-800">
+                  Blocked: {blocks.find((b) => b.date === activeDayStr)?.title}
+                </span>
+              )}
+            </div>
           </div>
           <div className="divide-y divide-slate-100">
             {TIME_GRID.map((slot) => {
@@ -535,9 +572,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ user, token }) => {
                         COLOR_CODES[apt.status]
                       }`}
                     >
-                      <span>
-                        {apt.bookingId} · <strong>{apt.patientName}</strong>
-                        {apt.patientPhone ? ` (${normalizeIndianPhone(apt.patientPhone)})` : ''} · {apt.specialty}
+                      <span className="flex items-center gap-2">
+                        {(user.role === 'doctor' || user.role === 'admin') && (
+                          <input
+                            type="checkbox"
+                            checked={selectedAptIds.includes(apt.id)}
+                            onChange={(e) =>
+                              setSelectedAptIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, apt.id]
+                                  : prev.filter((id) => id !== apt.id)
+                              )
+                            }
+                            className="cursor-pointer"
+                          />
+                        )}
+                        <span>
+                          {apt.bookingId} · <strong>{apt.patientName}</strong>
+                          {apt.patientPhone ? ` (${normalizeIndianPhone(apt.patientPhone)})` : ''} · {apt.specialty}
+                        </span>
                       </span>
                       <div className="flex items-center gap-2">
                         {canManage && apt.status === 'pending_approval' && (

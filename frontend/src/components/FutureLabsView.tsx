@@ -62,8 +62,8 @@ export const FutureLabsView: React.FC<FutureLabsViewProps> = ({ token }) => {
   const [ocrExtracted, setOcrExtracted] = useState<string | null>(null);
 
   // AI Follow-up Reminder
-  const [followUpPatient, setFollowUpPatient] = useState('Ananya Sharma');
-  const [followUpPhone, setFollowUpPhone] = useState('+91 7002916522');
+  const [followUpPatient, setFollowUpPatient] = useState('');
+  const [followUpPhone, setFollowUpPhone] = useState('');
   const [followUpDays, setFollowUpDays] = useState(7);
 
   const loadStatus = useCallback(async () => {

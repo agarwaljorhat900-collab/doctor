@@ -243,45 +243,96 @@ export const DoctorProfileView: React.FC<DoctorProfileViewProps> = ({ user, toke
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-              <div className="sm:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Clinic UPI ID (for QR)
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    value={profile.upiId ?? 'aureliahealth@okaxis'}
-                    onChange={(e) => setProfile({ ...profile, upiId: e.target.value })}
-                    placeholder="doctor@okaxis"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-code focus:border-emerald-500 focus:outline-none"
-                  />
+              <div className="sm:col-span-8 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Clinic UPI ID (for QR)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!canEdit}
+                      value={profile.upiId ?? ''}
+                      onChange={(e) => setProfile({ ...profile, upiId: e.target.value })}
+                      placeholder="e.g. clinic@okaxis"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-code focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      UPI Payee Name
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!canEdit}
+                      value={profile.upiPayeeName ?? ''}
+                      onChange={(e) =>
+                        setProfile({ ...profile, upiPayeeName: e.target.value })
+                      }
+                      placeholder="e.g. Dr. Mehta Clinic"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    UPI Payee Name
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    value={profile.upiPayeeName ?? 'Aurelia Dental Studio'}
-                    onChange={(e) =>
-                      setProfile({ ...profile, upiPayeeName: e.target.value })
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
+                {canEdit && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                      <span>Upload Custom QR Image</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') {
+                              setProfile((prev) =>
+                                prev ? { ...prev, upiQrImageUrl: reader.result as string } : prev
+                              );
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                    {profile.upiQrImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setProfile({ ...profile, upiQrImageUrl: '' })}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        Remove QR Image
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="sm:col-span-4 flex flex-col items-center p-2 bg-white rounded-xl border border-slate-200">
-                <QRCodeSVG
-                  value={`upi://pay?pa=${encodeURIComponent(
-                    profile.upiId || 'aureliahealth@okaxis'
-                  )}&pn=${encodeURIComponent(
-                    profile.upiPayeeName || profile.doctorName
-                  )}&am=${profile.consultationFee}&cu=INR`}
-                  size={76}
-                />
-                <span className="text-[10px] text-slate-500 mt-1">Live Payment QR</span>
+                {profile.upiQrImageUrl ? (
+                  <img
+                    src={profile.upiQrImageUrl}
+                    alt="Clinic UPI QR"
+                    className="h-20 w-20 object-contain rounded"
+                  />
+                ) : profile.upiId ? (
+                  <QRCodeSVG
+                    value={`upi://pay?pa=${encodeURIComponent(
+                      profile.upiId
+                    )}&pn=${encodeURIComponent(
+                      profile.upiPayeeName || profile.doctorName
+                    )}&am=${profile.consultationFee}&cu=INR`}
+                    size={76}
+                  />
+                ) : (
+                  <div className="h-[76px] w-[76px] flex items-center justify-center text-center text-[10px] text-slate-400">
+                    Set UPI ID or upload QR
+                  </div>
+                )}
+                <span className="text-[10px] text-slate-500 mt-1">
+                  {profile.upiQrImageUrl ? 'Custom QR Image' : 'Live Payment QR'}
+                </span>
               </div>
             </div>
           </div>
